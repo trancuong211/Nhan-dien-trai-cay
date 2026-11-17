@@ -2,7 +2,6 @@
 download_data.py — Tai du lieu trai cay tu Kaggle.
 Su dung kagglehub de tai dataset.
 """
-import os
 import shutil
 import sys
 import random
@@ -61,18 +60,7 @@ def download_fruits(data_dir: str = "data"):
         print(f"[INFO] Noi dung: {[p.name for p in dataset_path.rglob('*') if p.is_dir()][:20]}")
         sys.exit(1)
 
-    # Chon cac loai trai cay (bo qua rau cu)
-    fruit_classes = [
-        "apple", "banana", "bell pepper", "capsicum", "carrot",
-        "chilli pepper", "corn", "cucumber", "eggplant", "garlic",
-        "ginger", "grapes", "jalepeno", "kiwi", "lemon",
-        "lettuce", "mango", "onion", "orange", "paprika",
-        "pear", "peas", "pineapple", "pomegranate", "potato",
-        "raddish", "soy beans", "spinach", "sweetcorn", "sweetpotato",
-        "tomato", "turnip", "watermelon",
-    ]
-
-    available_classes = [d.name for d in source_train.iterdir() if d.is_dir()]
+    available_classes = sorted(d.name for d in source_train.iterdir() if d.is_dir())
     print(f"[INFO] Cac lop co san: {available_classes}")
 
     # Copy train data

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Fast retrain - MobileNetV3 Small, fewer epochs for CPU
+Fast retrain - EfficientNet-B1, ít epoch hơn cho CPU.
 """
 import json
 import os
@@ -12,9 +12,15 @@ import torch
 import torch.nn as nn
 import torch.optim as optim
 
-sys.path.insert(0, str(Path(__file__).parent))
+sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.data_preprocessing import create_dataloaders
+from src.data_preprocessing import (
+    create_dataloaders,
+    IMG_SIZE,
+    IMAGENET_MEAN,
+    IMAGENET_STD,
+)
+from src.utils import save_preprocess_meta
 
 def create_small_model(num_classes, pretrained=True, freeze_base=True):
     from torchvision import models
@@ -43,13 +49,14 @@ def train_one_epoch(model, dl, criterion, optimizer, device, clip_grad=None):
     for images, labels in dl:
         images, labels = images.to(device), labels.to(device)
         optimizer.zero_grad()
-        loss = criterion(model(images), labels)
+        outputs = model(images)
+        loss = criterion(outputs, labels)
         loss.backward()
         if clip_grad:
             torch.nn.utils.clip_grad_norm_(model.parameters(), clip_grad)
         optimizer.step()
         running_loss += loss.item() * images.size(0)
-        _, pred = model(images).max(1)
+        _, pred = outputs.max(1)
         total += labels.size(0)
         correct += pred.eq(labels).sum().item()
     return running_loss / total, correct / total
@@ -97,6 +104,7 @@ def main():
     os.makedirs("models", exist_ok=True)
     with open("models/class_names.json", "w", encoding="utf-8") as f:
         json.dump(class_names, f, ensure_ascii=False, indent=2)
+    save_preprocess_meta("models", IMG_SIZE, IMAGENET_MEAN, IMAGENET_STD)
 
     best_val_acc = 0.0
 

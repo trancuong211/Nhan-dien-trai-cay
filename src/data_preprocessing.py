@@ -10,45 +10,46 @@ from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 
 
-# Chuẩn ImageNet (dùng cho MobileNetV3 pretrained)
+# Chuẩn ImageNet (dùng cho EfficientNet-B1 pretrained)
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
-IMG_SIZE = 224
+IMG_SIZE = 260
 BATCH_SIZE = 32
 
 
-def get_train_transforms():
-    """Transform cho tập train với data augmentation mạnh."""
+def get_train_transforms(image_size: int = IMG_SIZE):
+    """Transform cho tập train với data augmentation (đã giảm nhẹ cho dataset nhỏ)."""
+    resize_size = int(image_size * 1.14)
     return transforms.Compose([
-        transforms.Resize((IMG_SIZE + 32, IMG_SIZE + 32)),
-        transforms.RandomCrop(IMG_SIZE),
+        transforms.Resize((resize_size, resize_size)),
+        transforms.RandomCrop(image_size),
         transforms.RandomHorizontalFlip(p=0.5),
-        transforms.RandomRotation(30),
+        transforms.RandomRotation(15),
         transforms.RandomAffine(
             degrees=0,
-            translate=(0.2, 0.2),
-            scale=(0.7, 1.3),
+            translate=(0.1, 0.1),
+            scale=(0.85, 1.15),
             shear=10,
         ),
         transforms.ColorJitter(
-            brightness=0.3,
-            contrast=0.3,
-            saturation=0.3,
-            hue=0.15,
+            brightness=0.2,
+            contrast=0.2,
+            saturation=0.2,
+            hue=0.1,
         ),
-        transforms.RandomPerspective(distortion_scale=0.2, p=0.3),
-        transforms.RandomGrayscale(p=0.1),
-        transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 2.0)),
+        transforms.RandomPerspective(distortion_scale=0.15, p=0.1),
+        transforms.RandomGrayscale(p=0.05),
+        transforms.GaussianBlur(kernel_size=3, sigma=(0.1, 1.5)),
         transforms.ToTensor(),
         transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-        transforms.RandomErasing(p=0.3, scale=(0.02, 0.2), ratio=(0.3, 3.3)),
+        transforms.RandomErasing(p=0.1, scale=(0.02, 0.15), ratio=(0.3, 3.3)),
     ])
 
 
-def get_eval_transforms():
+def get_eval_transforms(image_size: int = IMG_SIZE):
     """Transform cho tập val/test (không augmentation)."""
     return transforms.Compose([
-        transforms.Resize((IMG_SIZE, IMG_SIZE)),
+        transforms.Resize((image_size, image_size)),
         transforms.ToTensor(),
         transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
     ])
@@ -58,6 +59,7 @@ def create_dataloaders(
     data_dir: str,
     batch_size: int = BATCH_SIZE,
     num_workers: int = 0,
+    image_size: int = IMG_SIZE,
 ):
     """
     Tạo DataLoaders cho train, val, test từ cấu trúc thư mục.
@@ -77,39 +79,40 @@ def create_dataloaders(
     # Tạo datasets
     train_dataset = datasets.ImageFolder(
         root=str(data_path / "train"),
-        transform=get_train_transforms(),
+        transform=get_train_transforms(image_size),
     )
     val_dataset = datasets.ImageFolder(
         root=str(data_path / "val"),
-        transform=get_eval_transforms(),
+        transform=get_eval_transforms(image_size),
     )
     test_dataset = datasets.ImageFolder(
         root=str(data_path / "test"),
-        transform=get_eval_transforms(),
+        transform=get_eval_transforms(image_size),
     )
 
     # Tạo DataLoaders
+    pin_memory = torch.cuda.is_available()
     dataloaders = {
         "train": DataLoader(
             train_dataset,
             batch_size=batch_size,
             shuffle=True,
             num_workers=num_workers,
-            pin_memory=True,
+            pin_memory=pin_memory,
         ),
         "val": DataLoader(
             val_dataset,
             batch_size=batch_size,
             shuffle=False,
             num_workers=num_workers,
-            pin_memory=True,
+            pin_memory=pin_memory,
         ),
         "test": DataLoader(
             test_dataset,
             batch_size=batch_size,
             shuffle=False,
             num_workers=num_workers,
-            pin_memory=True,
+            pin_memory=pin_memory,
         ),
     }
 
@@ -117,11 +120,10 @@ def create_dataloaders(
     num_classes = len(class_names)
 
     print(f"[INFO] Data loaded:")
-    print(f"  Classes: {num_classes}")
     print(f"  Train: {len(train_dataset)} images")
     print(f"  Val:   {len(val_dataset)} images")
     print(f"  Test:  {len(test_dataset)} images")
-    print(f"  Classes: {class_names}")
+    print(f"  Classes ({num_classes}): {class_names}")
 
     return dataloaders, class_names, num_classes
 

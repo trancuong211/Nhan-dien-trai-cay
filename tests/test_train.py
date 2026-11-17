@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.train import EarlyStopping, train_one_epoch, evaluate, plot_history
+from src.data_preprocessing import IMG_SIZE
 
 
 class TestEarlyStopping:
@@ -69,7 +70,7 @@ class SimpleFlattenModel(nn.Module):
     def __init__(self, num_classes):
         super().__init__()
         self.flatten = nn.Flatten()
-        self.fc = nn.Linear(3 * 224 * 224, num_classes)
+        self.fc = nn.Linear(3 * IMG_SIZE * IMG_SIZE, num_classes)
 
     def forward(self, x):
         return self.fc(self.flatten(x))

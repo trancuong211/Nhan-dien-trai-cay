@@ -7,7 +7,12 @@ import torch.nn as nn
 from torchvision import models
 
 
-def create_model(num_classes: int, pretrained: bool = True, freeze_base: bool = True):
+def create_model(
+    num_classes: int,
+    pretrained: bool = True,
+    freeze_base: bool = True,
+    dropout: float = 0.4,
+):
     """
     Tạo model EfficientNet-B1 cho bài toán phân loại trái cây.
 
@@ -15,6 +20,7 @@ def create_model(num_classes: int, pretrained: bool = True, freeze_base: bool = 
         num_classes: Số lớp trái cây cần phân loại
         pretrained: Sử dụng weights pretrained trên ImageNet
         freeze_base: Đóng băng base model ban đầu
+        dropout: Tỉ lệ dropout trước lớp classifier
 
     Returns:
         model: PyTorch model
@@ -32,7 +38,7 @@ def create_model(num_classes: int, pretrained: bool = True, freeze_base: bool = 
     # Thay thế lớp classifier cuối cùng
     in_features = model.classifier[-1].in_features
     model.classifier[-1] = nn.Sequential(
-        nn.Dropout(0.4),
+        nn.Dropout(dropout),
         nn.Linear(in_features, num_classes),
     )
 

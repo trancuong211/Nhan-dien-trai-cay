@@ -1,11 +1,12 @@
-torch
-torchvision
+torch>=2.4
+torchvision>=0.19
 numpy
 pandas
 matplotlib
 scikit-learn
-opencv-python
 pillow
 streamlit
 kagglehub
-pytest
+pyyaml
+huggingface_hub
+gdown

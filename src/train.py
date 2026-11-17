@@ -16,16 +16,21 @@ import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
-from torch.cuda.amp import GradScaler, autocast
+from torch.amp import GradScaler, autocast
 from torch.utils.data import WeightedRandomSampler
-from sklearn.model_selection import StratifiedKFold
-from torch.utils.data import Subset
 
 # Thêm thư mục cha vào path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.data_preprocessing import create_dataloaders, get_eval_transforms
+from src.data_preprocessing import (
+    create_dataloaders,
+    get_train_transforms,
+    IMG_SIZE,
+    IMAGENET_MEAN,
+    IMAGENET_STD,
+)
 from src.model import create_model, unfreeze_base
+from src.utils import save_preprocess_meta, set_seed
 
 
 def train_one_epoch(model, dataloader, criterion, optimizer, device, clip_grad: float = None, scaler: GradScaler = None, use_amp: bool = False):
@@ -40,7 +45,7 @@ def train_one_epoch(model, dataloader, criterion, optimizer, device, clip_grad: 
 
         optimizer.zero_grad()
         if use_amp and scaler is not None:
-            with autocast():
+            with autocast(device_type=device.type):
                 outputs = model(images)
                 loss = criterion(outputs, labels)
             scaler.scale(loss).backward()
@@ -90,44 +95,59 @@ def evaluate(model, dataloader, criterion, device):
     return epoch_loss, epoch_acc
 
 
-def evaluate_tta(model, dataloader, criterion, device, tta_transforms=None):
-    """Đánh giá với Test-Time Augmentation (TTA)."""
+def _get_default_tta_transforms(image_size: int = IMG_SIZE):
+    """Danh sách các transform dùng cho TTA."""
+    from torchvision import transforms
+    larger = int(round(image_size * 1.14))
+
+    def _base(size):
+        return transforms.Compose([
+            transforms.Resize((size, size)),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+        ])
+
+    return [
+        _base(image_size),
+        transforms.Compose([
+            transforms.Resize((larger, larger)),
+            transforms.CenterCrop(image_size),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+        ]),
+        transforms.Compose([
+            transforms.Resize((image_size, image_size)),
+            transforms.RandomHorizontalFlip(p=1.0),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+        ]),
+        transforms.Compose([
+            transforms.Resize((larger, larger)),
+            transforms.CenterCrop(image_size),
+            transforms.RandomHorizontalFlip(p=1.0),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+        ]),
+        transforms.Compose([
+            transforms.Resize((image_size, image_size)),
+            transforms.ColorJitter(brightness=0.1, contrast=0.1),
+            transforms.ToTensor(),
+            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+        ]),
+    ]
+
+
+def evaluate_tta(model, dataloader, criterion, device, tta_transforms=None, image_size: int = IMG_SIZE):
+    """
+    Đánh giá với Test-Time Augmentation (TTA).
+
+    Mỗi ảnh gốc được biến đổi bởi tất cả các transform trong ``tta_transforms``,
+    xác suất dự đoán được lấy trung bình. Áp dụng trực tiếp trên dataset gốc
+    (PIL) để các transform thực sự có tác dụng, thay vì dùng lại tensor đã
+    chuẩn hóa sẵn.
+    """
     if tta_transforms is None:
-        from torchvision import transforms
-        IMAGENET_MEAN = [0.485, 0.456, 0.406]
-        IMAGENET_STD = [0.229, 0.224, 0.225]
-        tta_transforms = [
-            transforms.Compose([
-                transforms.Resize((224, 224)),
-                transforms.ToTensor(),
-                transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-            ]),
-            transforms.Compose([
-                transforms.Resize((256, 256)),
-                transforms.CenterCrop(224),
-                transforms.ToTensor(),
-                transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-            ]),
-            transforms.Compose([
-                transforms.Resize((256, 256)),
-                transforms.RandomCrop(224),
-                transforms.RandomHorizontalFlip(p=1.0),
-                transforms.ToTensor(),
-                transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-            ]),
-            transforms.Compose([
-                transforms.Resize((224, 224)),
-                transforms.RandomHorizontalFlip(p=1.0),
-                transforms.ToTensor(),
-                transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-            ]),
-            transforms.Compose([
-                transforms.Resize((224, 224)),
-                transforms.ColorJitter(brightness=0.1, contrast=0.1),
-                transforms.ToTensor(),
-                transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-            ]),
-        ]
+        tta_transforms = _get_default_tta_transforms(image_size)
 
     model.eval()
     running_loss = 0.0
@@ -136,32 +156,67 @@ def evaluate_tta(model, dataloader, criterion, device, tta_transforms=None):
     all_preds = []
     all_labels = []
 
-    # Get num_classes from model output
+    dataset = getattr(dataloader, "dataset", None)
+    batch_sampler = getattr(dataloader, "batch_sampler", None)
+
+    # Fast-path: ImageFolder (có ảnh gốc để áp dụng TTA đúng nghĩa)
+    if dataset is not None and batch_sampler is not None and hasattr(dataset, "samples"):
+        from PIL import Image
+
+        num_classes = len(dataset.classes)
+
+        def _load_original(idx):
+            path, _ = dataset.samples[idx]
+            return Image.open(path).convert("RGB")
+
+        with torch.no_grad():
+            for batch_indices in batch_sampler:
+                labels = torch.tensor(
+                    [dataset.samples[i][1] for i in batch_indices],
+                    device=device,
+                )
+
+                probs_sum = torch.zeros(len(batch_indices), num_classes, device=device)
+                for tta_tf in tta_transforms:
+                    images = torch.stack(
+                        [tta_tf(_load_original(i)) for i in batch_indices]
+                    ).to(device)
+                    probs_sum += torch.softmax(model(images), dim=1)
+
+                avg_probs = probs_sum / len(tta_transforms)
+                log_probs = torch.log(avg_probs + 1e-8)
+
+                running_loss += nn.functional.nll_loss(
+                    log_probs, labels, reduction="sum"
+                ).item()
+                _, predicted = avg_probs.max(1)
+                total += labels.size(0)
+                correct += predicted.eq(labels).sum().item()
+
+                all_preds.extend(predicted.cpu().numpy())
+                all_labels.extend(labels.cpu().numpy())
+
+        epoch_loss = running_loss / total
+        epoch_acc = correct / total
+        return epoch_loss, epoch_acc, np.array(all_preds), np.array(all_labels)
+
+    # Fallback: chỉ áp dụng TTA mức tensor (flip) trên batch có sẵn
     with torch.no_grad():
-        dummy = torch.randn(1, 3, 224, 224).to(device)
+        dummy = torch.randn(1, 3, image_size, image_size, device=device)
         num_classes = model(dummy).shape[1]
 
-    with torch.no_grad():
         for images, labels in dataloader:
             images = images.to(device)
             labels = labels.to(device)
-            batch_size = images.size(0)
 
-            # Accumulate predictions from all TTA transforms
-            probs_sum = torch.zeros(batch_size, num_classes).to(device)
+            probs_sum = (
+                torch.softmax(model(images), dim=1)
+                + torch.softmax(model(torch.flip(images, dims=[3])), dim=1)
+            )
+            avg_probs = probs_sum / 2
+            loss = nn.functional.nll_loss(torch.log(avg_probs + 1e-8), labels)
 
-            for tta_tf in tta_transforms:
-                # Need to apply TTA on original images - for simplicity use same batch
-                # In practice, would reload original images and apply different transforms
-                tta_images = images  # Placeholder - full TTA needs dataset access
-                outputs = model(tta_images)
-                probs = torch.softmax(outputs, dim=1)
-                probs_sum += probs
-
-            avg_probs = probs_sum / len(tta_transforms)
-            loss = criterion(torch.log(avg_probs + 1e-8), labels)
-
-            running_loss += loss.item() * batch_size
+            running_loss += loss.item() * images.size(0)
             _, predicted = avg_probs.max(1)
             total += labels.size(0)
             correct += predicted.eq(labels).sum().item()
@@ -176,10 +231,15 @@ def evaluate_tta(model, dataloader, criterion, device, tta_transforms=None):
 
 def get_class_balanced_sampler(dataset, num_classes):
     """Tạo WeightedRandomSampler để cân bằng các lớp."""
-    targets = [dataset[i][1] for i in range(len(dataset))]
+    # ImageFolder lưu sẵn nhãn trong .targets, tránh phải load/biến đổi toàn bộ ảnh
+    targets = getattr(dataset, "targets", None)
+    if targets is None:
+        targets = [dataset[i][1] for i in range(len(dataset))]
+    targets = np.asarray(targets, dtype=int)
+
     class_counts = np.bincount(targets, minlength=num_classes)
     class_weights = 1.0 / (class_counts + 1e-6)
-    sample_weights = [class_weights[t] for t in targets]
+    sample_weights = [float(class_weights[t]) for t in targets]
     sampler = WeightedRandomSampler(
         weights=sample_weights,
         num_samples=len(sample_weights),
@@ -239,6 +299,155 @@ def plot_history(history: dict, save_path: str):
     print(f"[INFO] Đã lưu biểu đồ training tại {save_path}")
 
 
+def fit_two_phase(
+    model,
+    train_loader,
+    val_loader,
+    criterion,
+    device,
+    checkpoint_path: str,
+    epochs_phase1: int = 15,
+    epochs_phase2: int = 20,
+    lr_phase1: float = 1e-3,
+    lr_phase2: float = 1e-5,
+    patience: int = 7,
+    use_amp: bool = True,
+    unfreeze_blocks: int = 8,
+    verbose: bool = True,
+    weight_decay: float = 1e-4,
+    grad_clip: float = 1.0,
+    optimizer_betas=(0.9, 0.999),
+    optimizer_eps: float = 1e-8,
+    scheduler_t0: int = 5,
+    scheduler_t_mult: int = 2,
+    scheduler_eta_min: float = 1e-6,
+    early_stopping_min_delta: float = 0.001,
+):
+    """
+    Huấn luyện 2 giai đoạn và trả về (model, history, best_val_acc).
+    Dùng chung cho train() và k-fold cross-validation.
+    """
+    scaler = GradScaler(device.type) if use_amp and device.type == "cuda" else None
+    history = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
+    best_val_acc = 0.0
+
+    # ==================== PHASE 1: Train Classifier ====================
+    if verbose:
+        print("\n" + "=" * 60)
+        print("PHASE 1: Train Classifier (Base model frozen)")
+        print("=" * 60)
+
+    optimizer = optim.AdamW(
+        filter(lambda p: p.requires_grad, model.parameters()),
+        lr=lr_phase1,
+        weight_decay=weight_decay,
+        betas=optimizer_betas,
+        eps=optimizer_eps,
+    )
+    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
+        optimizer, T_0=scheduler_t0, T_mult=scheduler_t_mult, eta_min=scheduler_eta_min
+    )
+    early_stopping = EarlyStopping(patience=patience, min_delta=early_stopping_min_delta)
+
+    for epoch in range(1, epochs_phase1 + 1):
+        start_time = time.time()
+
+        train_loss, train_acc = train_one_epoch(
+            model, train_loader, criterion, optimizer, device,
+            clip_grad=grad_clip, scaler=scaler, use_amp=use_amp,
+        )
+        val_loss, val_acc = evaluate(model, val_loader, criterion, device)
+
+        elapsed = time.time() - start_time
+        history["train_loss"].append(train_loss)
+        history["train_acc"].append(train_acc)
+        history["val_loss"].append(val_loss)
+        history["val_acc"].append(val_acc)
+
+        if verbose:
+            print(
+                f"  Epoch [{epoch}/{epochs_phase1}] "
+                f"Train Loss: {train_loss:.4f} Acc: {train_acc:.4f} | "
+                f"Val Loss: {val_loss:.4f} Acc: {val_acc:.4f} | "
+                f"Time: {elapsed:.1f}s"
+            )
+
+        # Save best model
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            torch.save(model.state_dict(), checkpoint_path)
+            if verbose:
+                print(f"  Saved best model (val_acc: {val_acc:.4f})")
+
+        scheduler.step()
+        early_stopping(val_loss)
+        if early_stopping.should_stop:
+            break
+
+    # ==================== PHASE 2: Fine-tune ====================
+    if verbose:
+        print("\n" + "=" * 60)
+        print(f"PHASE 2: Fine-tune (Unfreeze last {unfreeze_blocks} blocks)")
+        print("=" * 60)
+
+    # Load best model from phase 1 (fallback nếu chưa epoch nào được lưu)
+    if not os.path.exists(checkpoint_path):
+        torch.save(model.state_dict(), checkpoint_path)
+    model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+    model = unfreeze_base(model, num_layers_to_unfreeze=unfreeze_blocks)
+
+    optimizer = optim.AdamW(
+        filter(lambda p: p.requires_grad, model.parameters()),
+        lr=lr_phase2,
+        weight_decay=weight_decay,
+        betas=optimizer_betas,
+        eps=optimizer_eps,
+    )
+    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
+        optimizer, T_0=scheduler_t0, T_mult=scheduler_t_mult, eta_min=scheduler_eta_min
+    )
+    early_stopping = EarlyStopping(patience=patience, min_delta=early_stopping_min_delta)
+
+    for epoch in range(1, epochs_phase2 + 1):
+        start_time = time.time()
+
+        train_loss, train_acc = train_one_epoch(
+            model, train_loader, criterion, optimizer, device,
+            clip_grad=grad_clip, scaler=scaler, use_amp=use_amp,
+        )
+        val_loss, val_acc = evaluate(model, val_loader, criterion, device)
+
+        elapsed = time.time() - start_time
+        history["train_loss"].append(train_loss)
+        history["train_acc"].append(train_acc)
+        history["val_loss"].append(val_loss)
+        history["val_acc"].append(val_acc)
+
+        if verbose:
+            print(
+                f"  Epoch [{epoch}/{epochs_phase2}] "
+                f"Train Loss: {train_loss:.4f} Acc: {train_acc:.4f} | "
+                f"Val Loss: {val_loss:.4f} Acc: {val_acc:.4f} | "
+                f"Time: {elapsed:.1f}s"
+            )
+
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            torch.save(model.state_dict(), checkpoint_path)
+            if verbose:
+                print(f"  Saved best model (val_acc: {val_acc:.4f})")
+
+        scheduler.step()
+        early_stopping(val_loss)
+        if early_stopping.should_stop:
+            break
+
+    if os.path.exists(checkpoint_path):
+        model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+
+    return model, history, best_val_acc
+
+
 def train(
     data_dir: str = "data",
     model_dir: str = "models",
@@ -250,6 +459,22 @@ def train(
     patience: int = 7,
     use_amp: bool = True,
     use_balanced_sampler: bool = True,
+    image_size: int = None,
+    seed: int = 42,
+    pretrained: bool = True,
+    dropout: float = 0.4,
+    label_smoothing: float = 0.1,
+    weight_decay: float = 1e-4,
+    grad_clip: float = 1.0,
+    unfreeze_blocks: int = 8,
+    use_tta: bool = True,
+    optimizer_betas=(0.9, 0.999),
+    optimizer_eps: float = 1e-8,
+    scheduler_t0: int = 5,
+    scheduler_t_mult: int = 2,
+    scheduler_eta_min: float = 1e-6,
+    early_stopping_min_delta: float = 0.001,
+    num_workers: int = 0,
 ):
     """
     Huấn luyện model 2 giai đoạn:
@@ -257,194 +482,134 @@ def train(
       Phase 2: Fine-tune toàn bộ, lr thấp
     Tích hợp: AMP, Class-balanced sampling, TTA evaluation.
     """
+    if image_size is None:
+        image_size = IMG_SIZE
+
+    set_seed(seed)
+
     # Device
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[INFO] Using device: {device}")
+    print(f"[INFO] Image size: {image_size}")
+    print(f"[INFO] Seed: {seed}")
     print(f"[INFO] AMP: {'Enabled' if use_amp and device.type == 'cuda' else 'Disabled'}")
     print(f"[INFO] Class-balanced sampler: {'Enabled' if use_balanced_sampler else 'Disabled'}")
 
     # Data
     dataloaders, class_names, num_classes = create_dataloaders(
-        data_dir, batch_size=batch_size
+        data_dir, batch_size=batch_size, image_size=image_size, num_workers=num_workers
     )
 
     # Class-balanced sampler cho train
     if use_balanced_sampler:
-        from src.data_preprocessing import get_train_transforms
         from torchvision import datasets
         train_dataset = datasets.ImageFolder(
             root=os.path.join(data_dir, "train"),
-            transform=get_train_transforms(),
+            transform=get_train_transforms(image_size),
         )
         sampler = get_class_balanced_sampler(train_dataset, num_classes)
         dataloaders["train"] = torch.utils.data.DataLoader(
             train_dataset,
             batch_size=batch_size,
             sampler=sampler,
-            num_workers=0,
-            pin_memory=True,
+            num_workers=num_workers,
+            pin_memory=device.type == "cuda",
         )
         print(f"[INFO] Applied class-balanced sampler")
 
     # Model
-    model = create_model(num_classes=num_classes, pretrained=True, freeze_base=True)
+    model = create_model(
+        num_classes=num_classes,
+        pretrained=pretrained,
+        freeze_base=True,
+        dropout=dropout,
+    )
     model = model.to(device)
 
     # Loss with label smoothing
-    criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
+    criterion = nn.CrossEntropyLoss(label_smoothing=label_smoothing)
 
-    # AMP scaler
-    scaler = GradScaler() if use_amp and device.type == 'cuda' else None
-
-    # Lưu class_names
+    # Lưu metadata
     os.makedirs(model_dir, exist_ok=True)
     with open(os.path.join(model_dir, "class_names.json"), "w", encoding="utf-8") as f:
         json.dump(class_names, f, ensure_ascii=False, indent=2)
+    save_preprocess_meta(model_dir, image_size, IMAGENET_MEAN, IMAGENET_STD)
 
-    history = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
-    best_val_acc = 0.0
-
-    # ==================== PHASE 1: Train Classifier ====================
-    print("\n" + "=" * 60)
-    print("PHASE 1: Train Classifier (Base model frozen)")
-    print("=" * 60)
-
-    optimizer = optim.AdamW(
-        filter(lambda p: p.requires_grad, model.parameters()),
-        lr=lr_phase1,
-        weight_decay=1e-4,
+    model, history, best_val_acc = fit_two_phase(
+        model,
+        dataloaders["train"],
+        dataloaders["val"],
+        criterion,
+        device,
+        os.path.join(model_dir, "best_model.pt"),
+        epochs_phase1=epochs_phase1,
+        epochs_phase2=epochs_phase2,
+        lr_phase1=lr_phase1,
+        lr_phase2=lr_phase2,
+        patience=patience,
+        use_amp=use_amp,
+        unfreeze_blocks=unfreeze_blocks,
+        weight_decay=weight_decay,
+        grad_clip=grad_clip,
+        optimizer_betas=optimizer_betas,
+        optimizer_eps=optimizer_eps,
+        scheduler_t0=scheduler_t0,
+        scheduler_t_mult=scheduler_t_mult,
+        scheduler_eta_min=scheduler_eta_min,
+        early_stopping_min_delta=early_stopping_min_delta,
     )
-    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
-        optimizer, T_0=5, T_mult=2, eta_min=1e-6
-    )
-    early_stopping = EarlyStopping(patience=patience)
-
-    for epoch in range(1, epochs_phase1 + 1):
-        start_time = time.time()
-
-        train_loss, train_acc = train_one_epoch(
-            model, dataloaders["train"], criterion, optimizer, device, clip_grad=1.0, scaler=scaler, use_amp=use_amp
-        )
-        val_loss, val_acc = evaluate(
-            model, dataloaders["val"], criterion, device
-        )
-
-        elapsed = time.time() - start_time
-        history["train_loss"].append(train_loss)
-        history["train_acc"].append(train_acc)
-        history["val_loss"].append(val_loss)
-        history["val_acc"].append(val_acc)
-
-        print(
-            f"  Epoch [{epoch}/{epochs_phase1}] "
-            f"Train Loss: {train_loss:.4f} Acc: {train_acc:.4f} | "
-            f"Val Loss: {val_loss:.4f} Acc: {val_acc:.4f} | "
-            f"Time: {elapsed:.1f}s"
-        )
-
-        # Save best model
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
-            torch.save(model.state_dict(), os.path.join(model_dir, "best_model.pt"))
-            print(f"  Saved best model (val_acc: {val_acc:.4f})")
-
-        scheduler.step()
-        early_stopping(val_loss)
-        if early_stopping.should_stop:
-            break
-
-    # ==================== PHASE 2: Fine-tune ====================
-    print("\n" + "=" * 60)
-    print("PHASE 2: Fine-tune (Unfreeze last 8 blocks)")
-    print("=" * 60)
-
-    # Load best model from phase 1
-    model.load_state_dict(torch.load(os.path.join(model_dir, "best_model.pt"), weights_only=True))
-    model = unfreeze_base(model, num_layers_to_unfreeze=8)
-
-    optimizer = optim.AdamW(
-        filter(lambda p: p.requires_grad, model.parameters()),
-        lr=lr_phase2,
-        weight_decay=1e-4,
-    )
-    scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
-        optimizer, T_0=5, T_mult=2, eta_min=1e-6
-    )
-    early_stopping = EarlyStopping(patience=patience)
-
-    for epoch in range(1, epochs_phase2 + 1):
-        start_time = time.time()
-
-        train_loss, train_acc = train_one_epoch(
-            model, dataloaders["train"], criterion, optimizer, device, clip_grad=1.0, scaler=scaler, use_amp=use_amp
-        )
-        val_loss, val_acc = evaluate(
-            model, dataloaders["val"], criterion, device
-        )
-
-        elapsed = time.time() - start_time
-        history["train_loss"].append(train_loss)
-        history["train_acc"].append(train_acc)
-        history["val_loss"].append(val_loss)
-        history["val_acc"].append(val_acc)
-
-        print(
-            f"  Epoch [{epoch}/{epochs_phase2}] "
-            f"Train Loss: {train_loss:.4f} Acc: {train_acc:.4f} | "
-            f"Val Loss: {val_loss:.4f} Acc: {val_acc:.4f} | "
-            f"Time: {elapsed:.1f}s"
-        )
-
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
-            torch.save(model.state_dict(), os.path.join(model_dir, "best_model.pt"))
-            print(f"  Saved best model (val_acc: {val_acc:.4f})")
-
-        scheduler.step()
-        early_stopping(val_loss)
-        if early_stopping.should_stop:
-            break
-
-    # ==================== FINAL EVALUATION WITH TTA ====================
-    print("\n" + "=" * 60)
-    print("FINAL EVALUATION: Test-Time Augmentation (TTA)")
-    print("=" * 60)
 
     model.load_state_dict(torch.load(os.path.join(model_dir, "best_model.pt"), weights_only=True))
-    tta_loss, tta_acc, tta_preds, tta_labels = evaluate_tta(model, dataloaders["test"], criterion, device)
-
-    print(f"TTA Test Loss: {tta_loss:.4f} Acc: {tta_acc:.4f} ({tta_acc*100:.2f}%)")
-    print(f"Standard Test Acc (from eval): ", end="")
 
     # Standard eval for comparison
     std_loss, std_acc = evaluate(model, dataloaders["test"], criterion, device)
-    print(f"{std_acc:.4f} ({std_acc*100:.2f}%)")
-    print(f"TTA Improvement: {(tta_acc - std_acc)*100:+.2f}%")
 
-    # Confusion matrix for TTA
-    from sklearn.metrics import confusion_matrix
-    cm_tta = confusion_matrix(tta_labels, tta_preds)
-    np.fill_diagonal(cm_tta, 0)
-    top_confused = []
-    for i in range(num_classes):
-        for j in range(num_classes):
-            if cm_tta[i, j] > 0:
-                top_confused.append((class_names[i], class_names[j], cm_tta[i, j]))
-    top_confused.sort(key=lambda x: x[2], reverse=True)
-    print("\nTop confused pairs (TTA):")
-    for true_cls, pred_cls, count in top_confused[:10]:
-        print(f"  {true_cls} -> {pred_cls}: {count} times")
+    if use_tta:
+        # ==================== FINAL EVALUATION WITH TTA ====================
+        print("\n" + "=" * 60)
+        print("FINAL EVALUATION: Test-Time Augmentation (TTA)")
+        print("=" * 60)
 
-    # Save TTA results
-    with open(os.path.join(model_dir, "tta_results.txt"), "w") as f:
-        f.write(f"TTA Test Accuracy: {tta_acc:.4f}\n")
-        f.write(f"Standard Test Accuracy: {std_acc:.4f}\n")
-        f.write(f"TTA Improvement: {(tta_acc - std_acc)*100:+.2f}%\n\n")
-        f.write("Top confused pairs:\n")
+        tta_loss, tta_acc, tta_preds, tta_labels = evaluate_tta(
+            model, dataloaders["test"], criterion, device, image_size=image_size
+        )
+
+        print(f"TTA Test Loss: {tta_loss:.4f} Acc: {tta_acc:.4f} ({tta_acc*100:.2f}%)")
+        print(f"Standard Test Acc (from eval): {std_acc:.4f} ({std_acc*100:.2f}%)")
+        print(f"TTA Improvement: {(tta_acc - std_acc)*100:+.2f}%")
+
+        # Confusion matrix for TTA
+        from sklearn.metrics import confusion_matrix
+        cm_tta = confusion_matrix(tta_labels, tta_preds)
+        np.fill_diagonal(cm_tta, 0)
+        top_confused = []
+        for i in range(num_classes):
+            for j in range(num_classes):
+                if cm_tta[i, j] > 0:
+                    top_confused.append((class_names[i], class_names[j], cm_tta[i, j]))
+        top_confused.sort(key=lambda x: x[2], reverse=True)
+        print("\nTop confused pairs (TTA):")
         for true_cls, pred_cls, count in top_confused[:10]:
-            f.write(f"  {true_cls} -> {pred_cls}: {count}\n")
+            print(f"  {true_cls} -> {pred_cls}: {count} times")
 
-# Plot history
+        # Save TTA results
+        with open(os.path.join(model_dir, "tta_results.txt"), "w") as f:
+            f.write(f"TTA Test Accuracy: {tta_acc:.4f}\n")
+            f.write(f"Standard Test Accuracy: {std_acc:.4f}\n")
+            f.write(f"TTA Improvement: {(tta_acc - std_acc)*100:+.2f}%\n\n")
+            f.write("Top confused pairs:\n")
+            for true_cls, pred_cls, count in top_confused[:10]:
+                f.write(f"  {true_cls} -> {pred_cls}: {count}\n")
+    else:
+        print("\n" + "=" * 60)
+        print("FINAL EVALUATION (TTA disabled)")
+        print("=" * 60)
+        print(f"Test Loss: {std_loss:.4f} Acc: {std_acc:.4f} ({std_acc*100:.2f}%)")
+        with open(os.path.join(model_dir, "tta_results.txt"), "w") as f:
+            f.write("TTA disabled\n")
+            f.write(f"Standard Test Accuracy: {std_acc:.4f}\n")
+
+    # Plot history
     plot_history(history, os.path.join(model_dir, "training_history.png"))
 
     # Save history

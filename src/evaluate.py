@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_preprocessing import create_dataloaders
 from src.model import create_model
+from src.utils import load_preprocess_meta
 
 
 def evaluate_model(
@@ -42,7 +43,26 @@ def evaluate_model(
     num_classes = len(class_names)
 
     # Load data
-    dataloaders, _, _ = create_dataloaders(data_dir)
+    image_size = load_preprocess_meta(model_dir)["image_size"]
+    print(f"[INFO] Image size: {image_size}")
+    dataloaders, data_class_names, _ = create_dataloaders(
+        data_dir, image_size=image_size
+    )
+    if list(data_class_names) != list(class_names):
+        raise ValueError(
+            "Thứ tự lớp trong dữ liệu không khớp class_names.json:\n"
+            f"  data:        {data_class_names}\n"
+            f"  model:       {class_names}\n"
+            "Hãy kiểm tra lại thư mục data hoặc class_names.json."
+        )
+    for split in ("val", "test"):
+        split_classes = list(dataloaders[split].dataset.classes)
+        if split_classes != list(class_names):
+            raise ValueError(
+                f"Thứ tự lớp của split '{split}' không khớp class_names.json:\n"
+                f"  {split}: {split_classes}\n"
+                f"  model:  {class_names}"
+            )
 
     # Load model
     model = create_model(num_classes=num_classes, pretrained=False, freeze_base=False)

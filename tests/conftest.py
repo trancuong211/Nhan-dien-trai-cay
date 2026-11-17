@@ -19,8 +19,10 @@ def sample_image(tmp_path):
 
 @pytest.fixture
 def sample_tensor():
-    """Tạo tensor sample có shape (1, 3, 224, 224)."""
-    return torch.randn(1, 3, 224, 224)
+    """Tạo tensor sample có shape (1, 3, IMG_SIZE, IMG_SIZE)."""
+    from src.data_preprocessing import IMG_SIZE
+
+    return torch.randn(1, 3, IMG_SIZE, IMG_SIZE)
 
 
 @pytest.fixture
