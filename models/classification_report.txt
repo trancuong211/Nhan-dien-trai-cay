@@ -1,13 +1,13 @@
-Test Accuracy: 0.9388
+Test Accuracy: 0.9592
 
               precision    recall  f1-score   support
 
-       apple     1.0000    0.9000    0.9474        10
-      banana     0.8889    0.8889    0.8889         9
-       mango     1.0000    0.9000    0.9474        10
-      orange     0.8333    1.0000    0.9091        10
+       apple     0.9091    1.0000    0.9524        10
+      banana     1.0000    0.7778    0.8750         9
+       mango     1.0000    1.0000    1.0000        10
+      orange     0.9091    1.0000    0.9524        10
   watermelon     1.0000    1.0000    1.0000        10
 
-    accuracy                         0.9388        49
-   macro avg     0.9444    0.9378    0.9385        49
-weighted avg     0.9456    0.9388    0.9396        49
+    accuracy                         0.9592        49
+   macro avg     0.9636    0.9556    0.9560        49
+weighted avg     0.9629    0.9592    0.9576        49

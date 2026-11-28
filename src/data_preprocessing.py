@@ -10,10 +10,10 @@ from torch.utils.data import DataLoader
 from torchvision import datasets, transforms
 
 
-# Chuẩn ImageNet (dùng cho EfficientNet-B1 pretrained)
+# Chuẩn ImageNet (dùng cho MobileNetV3-Large pretrained)
 IMAGENET_MEAN = [0.485, 0.456, 0.406]
 IMAGENET_STD = [0.229, 0.224, 0.225]
-IMG_SIZE = 260
+IMG_SIZE = 224
 BATCH_SIZE = 32
 
 

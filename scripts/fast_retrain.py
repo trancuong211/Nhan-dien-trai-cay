@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Fast retrain - EfficientNet-B1, ít epoch hơn cho CPU.
+Fast retrain - MobileNetV3-Large, ít epoch hơn cho CPU.
 """
+import argparse
 import json
 import os
 import sys
@@ -24,8 +25,8 @@ from src.utils import save_preprocess_meta
 
 def create_small_model(num_classes, pretrained=True, freeze_base=True):
     from torchvision import models
-    weights = models.EfficientNet_B1_Weights.DEFAULT if pretrained else None
-    model = models.efficientnet_b1(weights=weights)
+    weights = models.MobileNet_V3_Large_Weights.DEFAULT if pretrained else None
+    model = models.mobilenet_v3_large(weights=weights)
     if freeze_base:
         for p in model.features.parameters():
             p.requires_grad = False
@@ -91,20 +92,26 @@ class EarlyStopping:
                 self.should_stop = True
 
 def main():
+    parser = argparse.ArgumentParser(description="Fast retrain MobileNetV3-Large")
+    parser.add_argument("--data-dir", default="data")
+    parser.add_argument("--model-dir", default="models")
+    args = parser.parse_args()
+    model_dir = Path(args.model_dir)
+
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Device: {device}")
 
-    dataloaders, class_names, num_classes = create_dataloaders("data", batch_size=32)
+    dataloaders, class_names, num_classes = create_dataloaders(args.data_dir, batch_size=32)
 
-    # Use EfficientNet-B1 - stronger model
+    # Use MobileNetV3-Large - strong and lightweight model
     model = create_small_model(num_classes=num_classes, pretrained=True, freeze_base=True).to(device)
-    print(f"Model: EfficientNet-B1 | Params: {sum(p.numel() for p in model.parameters()):,}")
+    print(f"Model: MobileNetV3-Large | Params: {sum(p.numel() for p in model.parameters()):,}")
 
     criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
-    os.makedirs("models", exist_ok=True)
-    with open("models/class_names.json", "w", encoding="utf-8") as f:
+    os.makedirs(model_dir, exist_ok=True)
+    with open(model_dir / "class_names.json", "w", encoding="utf-8") as f:
         json.dump(class_names, f, ensure_ascii=False, indent=2)
-    save_preprocess_meta("models", IMG_SIZE, IMAGENET_MEAN, IMAGENET_STD)
+    save_preprocess_meta(str(model_dir), IMG_SIZE, IMAGENET_MEAN, IMAGENET_STD)
 
     best_val_acc = 0.0
 
@@ -121,7 +128,7 @@ def main():
         print(f"  Epoch {epoch}/15 | Train: {tl:.4f}/{ta:.4f} | Val: {vl:.4f}/{va:.4f} | {time.time()-start:.1f}s")
         if va > best_val_acc:
             best_val_acc = va
-            torch.save(model.state_dict(), "models/best_model.pt")
+            torch.save(model.state_dict(), model_dir / "best_model.pt")
             print(f"    >> Saved best: {va:.4f}")
         scheduler.step()
         es(vl)
@@ -129,7 +136,7 @@ def main():
 
     # PHASE 2: 20 epochs fine-tune
     print("\n=== PHASE 2: Fine-tune (20 epochs, lr=1e-5) ===")
-    model.load_state_dict(torch.load("models/best_model.pt", weights_only=True))
+    model.load_state_dict(torch.load(model_dir / "best_model.pt", weights_only=True))
     model = unfreeze_small(model, 8)
     optimizer = optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=1e-5, weight_decay=1e-4)
     scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(optimizer, T_0=5, T_mult=2, eta_min=1e-6)
@@ -142,14 +149,14 @@ def main():
         print(f"  Epoch {epoch}/20 | Train: {tl:.4f}/{ta:.4f} | Val: {vl:.4f}/{va:.4f} | {time.time()-start:.1f}s")
         if va > best_val_acc:
             best_val_acc = va
-            torch.save(model.state_dict(), "models/best_model.pt")
+            torch.save(model.state_dict(), model_dir / "best_model.pt")
             print(f"    >> Saved best: {va:.4f}")
         scheduler.step()
         es(vl)
         if es.should_stop: break
 
     # Test
-    model.load_state_dict(torch.load("models/best_model.pt", weights_only=True))
+    model.load_state_dict(torch.load(model_dir / "best_model.pt", weights_only=True))
     test_loss, test_acc = evaluate(model, dataloaders["test"], criterion, device)
     print(f"\n=== TEST: Loss={test_loss:.4f} Acc={test_acc:.4f} ===")
     print(f"Best Val Acc: {best_val_acc:.4f}")

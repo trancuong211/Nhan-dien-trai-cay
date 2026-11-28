@@ -86,7 +86,6 @@ st.markdown(
             color: #341f0b;
             border-radius: 14px;
             padding: 18px 20px;
-            margin-bottom: 16px;
         }
         .top-pred-label {
             font-size: .72rem;
@@ -104,54 +103,6 @@ st.markdown(
         }
         .top-pred-conf { font-size: .9rem; font-weight: 600; opacity: .8; }
 
-        .pred-row {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 9px 4px;
-            border-bottom: 1px dashed rgba(128, 128, 128, .2);
-        }
-        .pred-row:last-child { border-bottom: none; }
-        .pred-rank {
-            width: 26px;
-            height: 26px;
-            flex: 0 0 26px;
-            border-radius: 50%;
-            background: rgba(255, 122, 89, .14);
-            color: #ff7a59;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: .8rem;
-            font-weight: 700;
-        }
-        .pred-main { flex: 1 1 auto; min-width: 0; }
-        .pred-name {
-            font-weight: 600;
-            font-size: .95rem;
-            margin-bottom: 5px;
-            text-transform: capitalize;
-        }
-        .pred-pct {
-            flex: 0 0 auto;
-            font-variant-numeric: tabular-nums;
-            font-weight: 700;
-            font-size: .9rem;
-        }
-        .conf-bar {
-            display: block;
-            height: 8px;
-            border-radius: 999px;
-            background: rgba(128, 128, 128, .18);
-            overflow: hidden;
-        }
-        .conf-bar > span {
-            display: block;
-            height: 100%;
-            border-radius: 999px;
-            background: linear-gradient(90deg, #ff7a59, #ffb347);
-        }
-
         /* Empty state */
         .empty-state {
             border: 1px dashed rgba(128, 128, 128, .35);
@@ -164,15 +115,6 @@ st.markdown(
         .empty-state h4 { margin: 8px 0 4px; }
         .empty-state p { margin: 0; opacity: .7; font-size: .92rem; }
 
-        /* Sidebar */
-        .side-title {
-            font-size: .78rem;
-            font-weight: 800;
-            letter-spacing: .08em;
-            text-transform: uppercase;
-            opacity: .65;
-            margin: 0 0 6px;
-        }
         .footer-note {
             text-align: center;
             color: var(--text-color);
@@ -215,43 +157,22 @@ def load_predictor():
     return FruitPredictor(str(model_dir))
 
 
-def build_result_html(results, show_confidence):
-    """Tạo HTML cho danh sách dự đoán."""
+def build_result_html(results):
+    """Tạo HTML cho kết quả dự đoán chính."""
     top_label, top_conf = results[0]
-    rows = []
-    for rank, (label, conf) in enumerate(results, 1):
-        pct = conf * 100
-        bar = (
-            f'<span class="conf-bar"><span style="width:{pct:.1f}%"></span></span>'
-            if show_confidence
-            else ""
-        )
-        rows.append(
-            f"""
-            <div class="pred-row">
-                <div class="pred-rank">{rank}</div>
-                <div class="pred-main">
-                    <div class="pred-name">{html.escape(str(label))}</div>
-                    {bar}
-                </div>
-                <div class="pred-pct">{pct:.1f}%</div>
-            </div>
-            """
-        )
 
-    return f"""
-    <div class="result-card">
-        <div class="top-pred">
-            <div class="top-pred-label">Dự đoán chính</div>
-            <div class="top-pred-name">{html.escape(str(top_label))}</div>
-            <div class="top-pred-conf">Độ tin cậy {top_conf * 100:.1f}%</div>
-        </div>
-        {''.join(rows)}
-    </div>
-    """
+    return (
+        '<div class="result-card">'
+        '<div class="top-pred">'
+        '<div class="top-pred-label">Dự đoán chính</div>'
+        f'<div class="top-pred-name">{html.escape(str(top_label))}</div>'
+        f'<div class="top-pred-conf">Độ tin cậy {top_conf * 100:.1f}%</div>'
+        '</div>'
+        '</div>'
+    )
 
 
-def display_results(image, top_k, show_confidence, caption="Ảnh đầu vào"):
+def display_results(image, caption="Ảnh đầu vào"):
     """Hiển thị ảnh và kết quả dự đoán."""
     col_img, col_result = st.columns([1, 1], gap="large")
 
@@ -264,9 +185,9 @@ def display_results(image, top_k, show_confidence, caption="Ảnh đầu vào"):
         try:
             with st.spinner("Đang tải model và phân tích ảnh..."):
                 predictor = load_predictor()
-                results = predictor.predict_from_pil(image, top_k=top_k)
+                results = predictor.predict_from_pil(image, top_k=1)
             st.markdown(
-                build_result_html(results, show_confidence),
+                build_result_html(results),
                 unsafe_allow_html=True,
             )
         except Exception as e:
@@ -300,10 +221,10 @@ st.markdown(
     <div class="hero">
         <span class="hero-badge">🍎 Fruit Recognition</span>
         <h1>Nhận diện trái cây</h1>
-        <p>Chụp hoặc tải ảnh lên — model EfficientNet-B1 sẽ dự đoán loại trái cây
+        <p>Chụp hoặc tải ảnh lên — model MobileNetV3-Large sẽ dự đoán loại trái cây
         kèm độ tin cậy chỉ trong vài giây.</p>
         <div class="hero-chips">
-            <span>⚡ EfficientNet-B1</span>
+            <span>⚡ MobileNetV3-Large</span>
             <span>🎯 {n_classes} lớp</span>
             <span>🖼️ {image_size}</span>
             <span>🧠 PyTorch</span>
@@ -313,15 +234,6 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-
-# ==================== Tuỳ chọn hiển thị ====================
-with st.container(border=True):
-    st.markdown('<div class="side-title">Tuỳ chọn hiển thị</div>', unsafe_allow_html=True)
-    c1, c2 = st.columns([3, 2], vertical_alignment="center")
-    with c1:
-        top_k = st.slider("Số dự đoán hiển thị", 1, 10, 5)
-    with c2:
-        show_confidence = st.checkbox("Hiển thị thanh độ tin cậy", value=True)
 
 if not model_ready:
     st.warning("Chưa tìm thấy model trong thư mục `models/`.")
@@ -340,8 +252,6 @@ with tab_camera:
     if camera_input is not None:
         display_results(
             Image.open(camera_input).convert("RGB"),
-            top_k,
-            show_confidence,
             caption="Ảnh từ camera",
         )
     else:
@@ -362,8 +272,6 @@ with tab_upload:
     if uploaded_file is not None:
         display_results(
             Image.open(uploaded_file).convert("RGB"),
-            top_k,
-            show_confidence,
             caption=uploaded_file.name,
         )
     else:
@@ -378,7 +286,7 @@ with tab_upload:
 # ==================== Footer ====================
 st.markdown(
     '<div class="footer-note">'
-    "Fruit Recognition · Transfer Learning với EfficientNet-B1 · PyTorch"
+    "Fruit Recognition · Transfer Learning với MobileNetV3-Large · PyTorch"
     "</div>",
     unsafe_allow_html=True,
 )

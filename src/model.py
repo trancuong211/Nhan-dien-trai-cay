@@ -1,6 +1,6 @@
 """
 model.py — Xây dựng mô hình nhận diện trái cây.
-Sử dụng Transfer Learning với EfficientNet-B1 (pretrained trên ImageNet).
+Sử dụng Transfer Learning với MobileNetV3-Large (pretrained trên ImageNet).
 """
 import torch
 import torch.nn as nn
@@ -14,7 +14,7 @@ def create_model(
     dropout: float = 0.4,
 ):
     """
-    Tạo model EfficientNet-B1 cho bài toán phân loại trái cây.
+    Tạo model MobileNetV3-Large cho bài toán phân loại trái cây.
 
     Args:
         num_classes: Số lớp trái cây cần phân loại
@@ -25,9 +25,9 @@ def create_model(
     Returns:
         model: PyTorch model
     """
-    # Tải EfficientNet-B1 pretrained
-    weights = models.EfficientNet_B1_Weights.DEFAULT if pretrained else None
-    model = models.efficientnet_b1(weights=weights)
+    # Tải MobileNetV3-Large pretrained
+    weights = models.MobileNet_V3_Large_Weights.DEFAULT if pretrained else None
+    model = models.mobilenet_v3_large(weights=weights)
 
     # Đóng băng base model (feature extractor)
     if freeze_base:
@@ -45,7 +45,7 @@ def create_model(
     # Đếm số params
     total_params = sum(p.numel() for p in model.parameters())
     trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
-    print(f"[INFO] Model: EfficientNet-B1")
+    print(f"[INFO] Model: MobileNetV3-Large")
     print(f"  Total params: {total_params:,}")
     print(f"  Trainable params: {trainable_params:,}")
     print(f"  Output classes: {num_classes}")
@@ -61,7 +61,7 @@ def unfreeze_base(model, num_layers_to_unfreeze: int = 8):
         model: Model đã tạo bởi create_model()
         num_layers_to_unfreeze: Số block cuối cùng cần mở khóa
     """
-    # EfficientNet features là Sequential chứa các block
+    # MobileNetV3 features là Sequential chứa các block
     features = list(model.features.children())
     total_blocks = len(features)
 
