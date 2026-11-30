@@ -128,9 +128,9 @@ st.markdown(
 )
 
 
-def load_model_meta():
+def load_model_meta(model_dir=None):
     """Đọc metadata nhẹ, không import torch để server khởi động nhanh."""
-    model_dir = project_root / "models"
+    model_dir = Path(model_dir) if model_dir is not None else project_root / "models"
     n_classes = "—"
     image_size = "—"
     try:
@@ -147,14 +147,16 @@ def load_model_meta():
 
 
 @st.cache_resource
-def load_predictor():
+def load_predictor(model_dir: str, use_ensemble: bool):
     from src.predict import EnsemblePredictor, FruitPredictor
 
-    model_dir = project_root / "models"
-    # Ưu tiên ensemble nếu đã train K-fold
-    if any((model_dir / "folds").glob("fold_*.pt")):
-        return EnsemblePredictor(str(model_dir))
-    return FruitPredictor(str(model_dir))
+    if use_ensemble:
+        return EnsemblePredictor(model_dir)
+    return FruitPredictor(model_dir)
+
+
+def has_ensemble(model_dir: Path) -> bool:
+    return any((Path(model_dir) / "folds").glob("fold_*.pt"))
 
 
 def build_result_html(results):
@@ -172,8 +174,8 @@ def build_result_html(results):
     )
 
 
-def display_results(image, caption="Ảnh đầu vào"):
-    """Hiển thị ảnh và kết quả dự đoán."""
+def display_results(image, caption="Ảnh đầu vào", model_dir=None, use_ensemble=False):
+    """Hiển thị ảnh và kết quả dự đoán (top-3)."""
     col_img, col_result = st.columns([1, 1], gap="large")
 
     with col_img:
@@ -184,12 +186,17 @@ def display_results(image, caption="Ảnh đầu vào"):
     with col_result:
         try:
             with st.spinner("Đang tải model và phân tích ảnh..."):
-                predictor = load_predictor()
-                results = predictor.predict_from_pil(image, top_k=1)
+                predictor = load_predictor(str(model_dir), use_ensemble)
+                results = predictor.predict_from_pil(image, top_k=3)
             st.markdown(
                 build_result_html(results),
                 unsafe_allow_html=True,
             )
+            if len(results) > 1:
+                st.caption("Các khả năng khác")
+                for label, conf in results[1:]:
+                    st.markdown(f"**{html.escape(str(label))}** — {conf * 100:.1f}%")
+                    st.progress(min(max(float(conf), 0.0), 1.0))
         except Exception as e:
             st.error(f"Lỗi dự đoán: {e}")
             st.info("Hãy đảm bảo model đã được huấn luyện và có trong thư mục `models/`.")
@@ -208,12 +215,34 @@ def empty_state(title, description, emoji="🖼️"):
     )
 
 
-# ==================== Metadata model ====================
-n_classes, image_size = load_model_meta()
-model_dir = project_root / "models"
-model_ready = (model_dir / "best_model.pt").exists() or any(
-    (model_dir / "folds").glob("fold_*.pt")
+# ==================== Chọn model (sidebar) ====================
+candidate_dirs = [
+    d
+    for d in (project_root / "models", project_root / "models_clean")
+    if (d / "best_model.pt").exists() or has_ensemble(d)
+]
+if not candidate_dirs:
+    candidate_dirs = [project_root / "models"]
+
+selected_model_dir = st.sidebar.selectbox(
+    "Model",
+    candidate_dirs,
+    format_func=lambda p: p.name,
 )
+
+ensemble_available = has_ensemble(selected_model_dir)
+if ensemble_available:
+    mode = st.sidebar.radio(
+        "Chế độ dự đoán", ["Single model", "Ensemble (K-fold)"]
+    )
+    use_ensemble = mode.startswith("Ensemble")
+else:
+    use_ensemble = False
+    st.sidebar.caption("Chưa có model K-fold trong thư mục này.")
+
+# ==================== Metadata model ====================
+n_classes, image_size = load_model_meta(selected_model_dir)
+model_ready = (selected_model_dir / "best_model.pt").exists() or ensemble_available
 
 # ==================== Hero ====================
 st.markdown(
@@ -236,7 +265,9 @@ st.markdown(
 
 
 if not model_ready:
-    st.warning("Chưa tìm thấy model trong thư mục `models/`.")
+    st.warning(
+        f"Chưa tìm thấy model trong thư mục `{selected_model_dir.name}/`."
+    )
 
 
 # ==================== Tabs: Camera | Upload ====================
@@ -253,6 +284,8 @@ with tab_camera:
         display_results(
             Image.open(camera_input).convert("RGB"),
             caption="Ảnh từ camera",
+            model_dir=selected_model_dir,
+            use_ensemble=use_ensemble,
         )
     else:
         empty_state(
@@ -273,6 +306,8 @@ with tab_upload:
         display_results(
             Image.open(uploaded_file).convert("RGB"),
             caption=uploaded_file.name,
+            model_dir=selected_model_dir,
+            use_ensemble=use_ensemble,
         )
     else:
         empty_state(

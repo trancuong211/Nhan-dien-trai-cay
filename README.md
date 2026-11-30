@@ -33,9 +33,9 @@ Các cặp lớp hay nhầm lẫn (từ `src/evaluate.py`):
 ```
 fruit-recognition/
 ├── .env.example                   # Template biến môi trường (copy thành .env)
-├── Dockerfile
+├── Dockerfile                     # Multi-stage, chạy non-root
 ├── README.md
-├── requirements.txt               # Dependencies production
+├── requirements.txt               # Dependencies production (pinned)
 ├── requirements-dev.txt           # Dependencies development
 │
 ├── configs/
@@ -43,7 +43,7 @@ fruit-recognition/
 │
 ├── scripts/
 │   ├── retrain.py                 # Train đầy đủ (2 phase, AMP, TTA)
-│   ├── fast_retrain.py            # Train nhanh cho CPU, hỗ trợ --data-dir/--model-dir
+│   ├── fast_retrain.py            # Wrapper train nhanh cho CPU (--data-dir/--model-dir)
 │   ├── import_fruits360.py        # Import Fruits-360 (Kaggle) -> data/
 │   ├── make_clean_split.py        # Tạo split sạch chống leakage
 │   ├── find_mislabeled.py         # Tìm ảnh có nhãn nghi vấn
@@ -66,6 +66,8 @@ fruit-recognition/
 │   ├── best_model.pt              # MobileNetV3-Large
 │   ├── class_names.json
 │   ├── preprocess.json            # image_size/mean/std dùng khi inference
+│   ├── run_config.json            # Hyperparameters + phiên bản môi trường
+│   ├── training_state.pt          # Optimizer/scheduler/history (để resume/điều tra)
 │   ├── training_history.json/.png
 │   ├── tta_results.txt
 │   ├── confusion_matrix.png
@@ -78,6 +80,7 @@ fruit-recognition/
 │
 ├── src/
 │   ├── __init__.py
+│   ├── config.py                  # Loader YAML dùng chung cho entrypoint
 │   ├── model.py                   # create_model / unfreeze_base
 │   ├── data_preprocessing.py      # transforms + dataloaders
 │   ├── train.py                   # pipeline 2 phase + TTA
@@ -85,9 +88,9 @@ fruit-recognition/
 │   ├── evaluate.py                # classification report + confusion matrix
 │   ├── predict.py                 # FruitPredictor / EnsemblePredictor
 │   ├── download_data.py           # Tải dataset Kaggle
-│   └── utils.py
+│   └── utils.py                   # seed, metadata, run config
 │
-└── tests/                         # pytest (58 tests)
+└── tests/                         # pytest (70 tests)
 ```
 
 ## Cài đặt
@@ -96,6 +99,9 @@ fruit-recognition/
 - Python 3.10+
 - PyTorch 2.4+ (khuyến nghị GPU + CUDA để bật AMP, train nhanh hơn)
 - RAM 8GB+ (khuyến nghị 16GB)
+
+`requirements.txt` đã pin version để build tái lập. Nếu cần nâng cấp, sửa có chủ đích rồi
+chạy lại test.
 
 ### Cài dependencies
 
@@ -202,9 +208,13 @@ python scripts/retrain.py --config configs/train_config.yaml
 
 - Tự bật AMP nếu có CUDA
 - Balanced sampling, label smoothing, gradient clipping, early stopping, TTA evaluation
+- Early stopping và lưu best model dùng **cùng metric** (`early_stopping.monitor`,
+  mặc định `val_acc`)
+- DataLoader tự bật `num_workers`, `persistent_workers`, `prefetch_factor` và seed worker
+  để tăng tốc và tái lập
 - Output: `models/best_model.pt`, `class_names.json`, `preprocess.json`,
-  `training_history.json/.png`, `tta_results.txt`, `classification_report.txt`,
-  `confusion_matrix.png`
+  `run_config.json`, `training_state.pt`, `training_history.json/.png`,
+  `tta_results.txt`, `classification_report.txt`, `confusion_matrix.png`
 
 ### 2. Train nhanh cho CPU
 
@@ -212,10 +222,14 @@ python scripts/retrain.py --config configs/train_config.yaml
 python scripts/fast_retrain.py
 # tùy chọn thư mục dữ liệu/model
 python scripts/fast_retrain.py --data-dir data_clean --model-dir models_clean
+# dùng config + tùy chỉnh số epoch/worker
+python scripts/fast_retrain.py --config configs/train_config.yaml --epochs-phase2 10 --num-workers 2
 ```
 
-- MobileNetV3-Large, 15 + 20 epochs, batch_size=32, không AMP
-- Output: `best_model.pt`, `class_names.json`, `preprocess.json`
+- Là wrapper mỏng quanh `src.train.train` (không còn copy logic train riêng)
+- Mặc định 15 + 20 epochs, batch_size=32, tắt TTA để chạy nhanh (bật bằng `--tta`)
+- Output: `best_model.pt`, `class_names.json`, `preprocess.json`, `run_config.json`,
+  `training_state.pt`, `training_history.json/.png`
 
 ### 3. K-fold cross-validation + ensemble
 
@@ -244,6 +258,7 @@ train(
     use_amp=True,
     use_balanced_sampler=True,
     dropout=0.3,
+    es_monitor="val_acc",   # hoặc "val_loss"
 )
 ```
 
@@ -282,6 +297,9 @@ print(f'TTA Accuracy: {acc:.4f}')
 "
 ```
 
+> Eval/TTA dùng `Resize(cạnh ngắn) + CenterCrop` để giữ tỉ lệ ảnh (không bị méo như
+> resize vuông trực tiếp).
+
 ## Dự đoán
 
 ```bash
@@ -298,9 +316,10 @@ python src/predict.py path/to/fruit.jpg models --ensemble
 Dùng như module:
 
 ```python
-from src.predict import FruitPredictor
+from src.predict import FruitPredictor, get_predictor
 
-predictor = FruitPredictor("models")
+# get_predictor cache theo model_dir để tránh reload model
+predictor = get_predictor("models")
 for label, conf in predictor.predict("path/to/image.jpg", top_k=5):
     print(f"{label}: {conf*100:.1f}%")
 ```
@@ -309,9 +328,9 @@ Batch prediction:
 
 ```python
 from pathlib import Path
-from src.predict import FruitPredictor
+from src.predict import get_predictor
 
-predictor = FruitPredictor("models")
+predictor = get_predictor("models")
 for img_path in Path("test_images").glob("*.jpg"):
     label, conf = predictor.predict(str(img_path), top_k=1)[0]
     print(f"{img_path.name}: {label} ({conf*100:.1f}%)")
@@ -323,7 +342,9 @@ for img_path in Path("test_images").glob("*.jpg"):
 python -m streamlit run app/streamlit_app.py
 ```
 
-Mở `http://localhost:8501`, chọn tab **Camera** hoặc **Tải ảnh lên**.
+Mở `http://localhost:8501`, chọn tab **Camera** hoặc **Tải ảnh lên**. Sidebar cho phép
+chọn model (`models/` hoặc `models_clean/`) và chế độ Single/Ensemble; kết quả hiển thị
+top-3 kèm độ tin cậy.
 
 > **Windows:** nếu gặp `streamlit is not recognized`, dùng `python -m streamlit ...`
 > hoặc thêm thư mục `Scripts` của Python vào `PATH`:
@@ -332,6 +353,9 @@ Mở `http://localhost:8501`, chọn tab **Camera** hoặc **Tải ảnh lên**.
 > ```
 
 ### Docker
+
+Image dùng multi-stage build (dependency ở builder, runtime gọn) và chạy bằng user
+non-root (`appuser`).
 
 ```bash
 docker build -t fruit-recognition .
@@ -385,7 +409,8 @@ cùng số lớp thì mới load được.
 
 ## Tùy chỉnh
 
-Sửa `configs/train_config.yaml` (được `scripts/retrain.py` đọc):
+Sửa `configs/train_config.yaml` (được `scripts/retrain.py` và `scripts/fast_retrain.py`
+đọc qua `src/config.py`):
 
 ```yaml
 model:
@@ -430,12 +455,20 @@ regularization:
 early_stopping:
   patience: 7
   min_delta: 0.001
+  monitor: "val_acc"   # hoặc "val_loss"
 
 evaluation:
   tta: true
 ```
 
 Augmentation được định nghĩa trong `src/data_preprocessing.py`.
+
+## Tái lập kết quả
+
+- `set_seed()` cố định seed cho Python/NumPy/PyTorch và seed cả DataLoader worker.
+- Mỗi lần train ghi `run_config.json` (hyperparameters + phiên bản Python/torch/numpy)
+  và `training_state.pt` (optimizer/scheduler/history) để điều tra hoặc mở rộng resume.
+- `best_model.pt` vẫn là `state_dict` thuần để inference/export tương thích.
 
 ## Kiểm thử
 

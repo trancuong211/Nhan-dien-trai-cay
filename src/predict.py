@@ -10,7 +10,8 @@ import numpy as np
 import torch
 from PIL import Image
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_preprocessing import get_eval_transforms
 from src.model import create_model
@@ -55,6 +56,17 @@ class FruitPredictor:
             f"{self.image_size}px) trên {self.device}"
         )
 
+    def _predict_tensor(self, tensor, top_k: int):
+        with torch.no_grad():
+            outputs = self.model(tensor)
+            probs = torch.softmax(outputs, dim=1)
+            top_probs, top_indices = probs.topk(min(top_k, len(self.class_names)))
+
+        return [
+            (self.class_names[idx.item()], prob.item())
+            for prob, idx in zip(top_probs[0], top_indices[0])
+        ]
+
     def predict(self, image_path: str, top_k: int = 5):
         """
         Dự đoán loại trái cây từ ảnh.
@@ -66,41 +78,15 @@ class FruitPredictor:
         Returns:
             list of (label, confidence) tuples
         """
-        # Load và transform ảnh
         img = Image.open(image_path).convert("RGB")
         tensor = self.transform(img).unsqueeze(0).to(self.device)
-
-        # Dự đoán
-        with torch.no_grad():
-            outputs = self.model(tensor)
-            probs = torch.softmax(outputs, dim=1)
-            top_probs, top_indices = probs.topk(min(top_k, len(self.class_names)))
-
-        results = []
-        for prob, idx in zip(top_probs[0], top_indices[0]):
-            label = self.class_names[idx.item()]
-            confidence = prob.item()
-            results.append((label, confidence))
-
-        return results
+        return self._predict_tensor(tensor, top_k)
 
     def predict_from_pil(self, pil_image: Image.Image, top_k: int = 5):
         """Dự đoán từ PIL Image object."""
         img = pil_image.convert("RGB")
         tensor = self.transform(img).unsqueeze(0).to(self.device)
-
-        with torch.no_grad():
-            outputs = self.model(tensor)
-            probs = torch.softmax(outputs, dim=1)
-            top_probs, top_indices = probs.topk(min(top_k, len(self.class_names)))
-
-        results = []
-        for prob, idx in zip(top_probs[0], top_indices[0]):
-            label = self.class_names[idx.item()]
-            confidence = prob.item()
-            results.append((label, confidence))
-
-        return results
+        return self._predict_tensor(tensor, top_k)
 
 
 class EnsemblePredictor:
@@ -168,9 +154,22 @@ class EnsemblePredictor:
         return self._predict_tensor(tensor, top_k)
 
 
+_PREDICTOR_CACHE = {}
+
+
+def get_predictor(model_dir: str = "models") -> FruitPredictor:
+    """Trả về predictor đã cache theo model_dir (tránh reload model mỗi lần)."""
+    key = str(Path(model_dir).resolve())
+    predictor = _PREDICTOR_CACHE.get(key)
+    if predictor is None:
+        predictor = FruitPredictor(model_dir)
+        _PREDICTOR_CACHE[key] = predictor
+    return predictor
+
+
 def predict_fruit(image_path: str, model_dir: str = "models"):
-    """Hàm tiện ích để dự đoán nhanh."""
-    predictor = FruitPredictor(model_dir)
+    """Hàm tiện ích để dự đoán nhanh (tái sử dụng model đã tải)."""
+    predictor = get_predictor(model_dir)
     results = predictor.predict(image_path)
     return results[0]  # (label, confidence)
 

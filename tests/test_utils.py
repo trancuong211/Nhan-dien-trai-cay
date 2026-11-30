@@ -4,7 +4,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.utils import load_preprocess_meta, save_preprocess_meta, set_seed
+from src.utils import (
+    load_preprocess_meta,
+    save_preprocess_meta,
+    save_run_config,
+    seed_worker,
+    set_seed,
+)
 
 
 class TestSetSeed:
@@ -36,6 +42,40 @@ class TestSetSeed:
         set_seed(7)
         second = torch.rand(3)
         assert torch.equal(first, second)
+
+
+class TestSeedWorker:
+    """Tests cho seed_worker."""
+
+    def test_seeds_random_and_numpy(self):
+        import random
+
+        import numpy as np
+        import torch
+
+        torch.manual_seed(123)
+        seed_worker(0)
+        first_random = random.random()
+        first_numpy = float(np.random.rand())
+
+        torch.manual_seed(123)
+        seed_worker(0)
+        assert random.random() == first_random
+        assert float(np.random.rand()) == first_numpy
+
+
+class TestRunConfig:
+    """Tests cho save_run_config."""
+
+    def test_writes_config_and_versions(self, tmp_path):
+        config = {"batch_size": 32, "lr_phase1": 0.001}
+        path = save_run_config(str(tmp_path), config)
+
+        assert path.exists()
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        assert payload["config"] == config
+        assert "torch" in payload
+        assert "created_at" in payload
 
 
 class TestPreprocessMeta:

@@ -13,6 +13,7 @@ from src.data_preprocessing import (
     get_eval_transforms,
     create_dataloaders,
     denormalize,
+    loader_kwargs,
     IMG_SIZE,
     IMAGENET_MEAN,
     IMAGENET_STD,
@@ -68,6 +69,26 @@ class TestEvalTransforms:
         r1 = t(img)
         r2 = t(img)
         assert torch.equal(r1, r2)
+
+
+class TestLoaderKwargs:
+    """Tests cho loader_kwargs."""
+
+    def test_no_workers_has_no_persistent_or_prefetch(self):
+        kwargs = loader_kwargs(0, pin_memory=False)
+        assert kwargs["num_workers"] == 0
+        assert kwargs["pin_memory"] is False
+        assert "persistent_workers" not in kwargs
+        assert "prefetch_factor" not in kwargs
+        assert "worker_init_fn" not in kwargs
+
+    def test_workers_enable_optimizations(self):
+        kwargs = loader_kwargs(4, pin_memory=True)
+        assert kwargs["num_workers"] == 4
+        assert kwargs["pin_memory"] is True
+        assert kwargs["persistent_workers"] is True
+        assert kwargs["prefetch_factor"] == 2
+        assert callable(kwargs["worker_init_fn"])
 
 
 class TestCreateDataloaders:

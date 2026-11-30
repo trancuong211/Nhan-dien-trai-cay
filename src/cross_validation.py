@@ -10,6 +10,7 @@ Chạy:
 """
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -21,7 +22,8 @@ from sklearn.model_selection import StratifiedKFold
 from torch.utils.data import DataLoader, Dataset
 from torchvision.datasets import ImageFolder
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_preprocessing import (
     IMAGENET_MEAN,
@@ -29,6 +31,7 @@ from src.data_preprocessing import (
     IMG_SIZE,
     get_eval_transforms,
     get_train_transforms,
+    loader_kwargs,
 )
 from src.model import create_model
 from src.train import evaluate, fit_two_phase, get_class_balanced_sampler
@@ -84,22 +87,29 @@ def build_folds(targets, n_splits: int = 5, seed: int = 42):
     return list(splitter.split(np.zeros(len(targets)), np.array(targets)))
 
 
-def _make_loader(dataset, batch_size, device, train=False, num_classes=None, use_balanced=True):
+def _make_loader(
+    dataset,
+    batch_size,
+    device,
+    train=False,
+    num_classes=None,
+    use_balanced=True,
+    num_workers=0,
+):
+    kwargs = loader_kwargs(num_workers, device.type == "cuda")
     if train and use_balanced:
         sampler = get_class_balanced_sampler(dataset, num_classes)
         return DataLoader(
             dataset,
             batch_size=batch_size,
             sampler=sampler,
-            num_workers=0,
-            pin_memory=device.type == "cuda",
+            **kwargs,
         )
     return DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=train,
-        num_workers=0,
-        pin_memory=device.type == "cuda",
+        **kwargs,
     )
 
 
@@ -111,6 +121,7 @@ def evaluate_ensemble(
     image_size: int,
     batch_size: int,
     device,
+    num_workers: int = 0,
 ):
     """Đánh giá ensemble (trung bình xác suất các fold) trên tập test."""
     test_root = Path(data_dir) / "test"
@@ -126,7 +137,10 @@ def evaluate_ensemble(
         )
 
     loader = DataLoader(
-        test_dataset, batch_size=batch_size, shuffle=False, num_workers=0
+        test_dataset,
+        batch_size=batch_size,
+        shuffle=False,
+        **loader_kwargs(num_workers, device.type == "cuda"),
     )
 
     fold_accuracies = []
@@ -185,13 +199,19 @@ def run_kfold(
     seed: int = 42,
     pretrained: bool = True,
     unfreeze_blocks: int = 8,
+    num_workers: int = None,
 ):
     """Chạy K-fold, lưu từng model vào models/folds/ và đánh giá ensemble."""
     if image_size is None:
         image_size = IMG_SIZE
+    if num_workers is None:
+        num_workers = min(4, os.cpu_count() or 1)
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"[INFO] Device: {device} | Image size: {image_size} | Folds: {n_splits}")
+    print(
+        f"[INFO] Device: {device} | Image size: {image_size} | "
+        f"Folds: {n_splits} | Workers: {num_workers}"
+    )
 
     samples, class_names = load_samples(data_dir, splits=("train", "val"))
     targets = [label for _, label in samples]
@@ -230,8 +250,11 @@ def run_kfold(
             train=True,
             num_classes=num_classes,
             use_balanced=use_balanced_sampler,
+            num_workers=num_workers,
         )
-        val_loader = _make_loader(val_dataset, batch_size, device, train=False)
+        val_loader = _make_loader(
+            val_dataset, batch_size, device, train=False, num_workers=num_workers
+        )
 
         model = create_model(
             num_classes=num_classes, pretrained=pretrained, freeze_base=True
@@ -268,6 +291,7 @@ def run_kfold(
         image_size,
         batch_size,
         device,
+        num_workers=num_workers,
     )
 
     val_accs = np.array([r["val_acc"] for r in fold_results])
@@ -326,6 +350,7 @@ def main():
     parser.add_argument("--image-size", type=int, default=IMG_SIZE)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--unfreeze-blocks", type=int, default=8)
+    parser.add_argument("--num-workers", type=int, default=min(4, os.cpu_count() or 1))
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--no-balanced-sampler", action="store_true")
     parser.add_argument("--no-pretrained", action="store_true")
@@ -347,6 +372,7 @@ def main():
         seed=args.seed,
         pretrained=not args.no_pretrained,
         unfreeze_blocks=args.unfreeze_blocks,
+        num_workers=args.num_workers,
     )
 
 

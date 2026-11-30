@@ -11,7 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from src.predict import FruitPredictor
+from src.predict import FruitPredictor, get_predictor
 from src.model import create_model
 
 
@@ -76,3 +76,14 @@ class TestFruitPredictor:
         results = predictor.predict(sample_image)
         confidences = [c for _, c in results]
         assert confidences == sorted(confidences, reverse=True)
+
+
+class TestGetPredictor:
+    """Tests cho cache predictor."""
+
+    def test_returns_same_instance_for_same_dir(self, mock_model_dir):
+        model_dir, _ = mock_model_dir
+        first = get_predictor(model_dir)
+        second = get_predictor(model_dir)
+        assert first is second
+        assert isinstance(first, FruitPredictor)

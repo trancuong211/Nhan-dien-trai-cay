@@ -22,6 +22,31 @@ def set_seed(seed: int = 42):
     os.environ["PYTHONHASHSEED"] = str(seed)
 
 
+def seed_worker(worker_id: int):
+    """Seed mỗi DataLoader worker để tăng tính tái lập khi num_workers > 0."""
+    worker_seed = torch.initial_seed() % 2**32
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
+
+def save_run_config(model_dir: str, config: dict):
+    """Lưu hyperparameters + phiên bản môi trường để tái lập lần huấn luyện."""
+    import platform
+    import time
+
+    payload = {
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "numpy": np.__version__,
+        "config": config,
+    }
+    path = Path(model_dir) / "run_config.json"
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=2)
+    return path
+
+
 def save_preprocess_meta(model_dir: str, image_size: int, mean, std):
     """Lưu thông tin tiền xử lý để lúc inference dùng đúng kích thước."""
     meta = {

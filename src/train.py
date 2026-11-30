@@ -19,18 +19,19 @@ import torch.optim as optim
 from torch.amp import GradScaler, autocast
 from torch.utils.data import WeightedRandomSampler
 
-# Thêm thư mục cha vào path
-sys.path.insert(0, str(Path(__file__).parent.parent))
+# Chỉ thêm thư mục cha khi chạy trực tiếp file này (tránh side-effect khi import)
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_preprocessing import (
     create_dataloaders,
-    get_train_transforms,
+    loader_kwargs,
     IMG_SIZE,
     IMAGENET_MEAN,
     IMAGENET_STD,
 )
 from src.model import create_model, unfreeze_base
-from src.utils import save_preprocess_meta, set_seed
+from src.utils import save_preprocess_meta, save_run_config, set_seed
 
 
 def train_one_epoch(model, dataloader, criterion, optimizer, device, clip_grad: float = None, scaler: GradScaler = None, use_amp: bool = False):
@@ -100,40 +101,34 @@ def _get_default_tta_transforms(image_size: int = IMG_SIZE):
     from torchvision import transforms
     larger = int(round(image_size * 1.14))
 
-    def _base(size):
-        return transforms.Compose([
-            transforms.Resize((size, size)),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-        ])
+    def _resize_crop(size):
+        # Resize cạnh ngắn rồi CenterCrop để giữ tỉ lệ ảnh (giống eval transforms)
+        return [transforms.Resize(size), transforms.CenterCrop(image_size)]
+
+    def _finish(ops):
+        return transforms.Compose(
+            ops
+            + [
+                transforms.ToTensor(),
+                transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+            ]
+        )
 
     return [
-        _base(image_size),
-        transforms.Compose([
-            transforms.Resize((larger, larger)),
-            transforms.CenterCrop(image_size),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-        ]),
-        transforms.Compose([
-            transforms.Resize((image_size, image_size)),
-            transforms.RandomHorizontalFlip(p=1.0),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-        ]),
-        transforms.Compose([
-            transforms.Resize((larger, larger)),
-            transforms.CenterCrop(image_size),
-            transforms.RandomHorizontalFlip(p=1.0),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-        ]),
-        transforms.Compose([
-            transforms.Resize((image_size, image_size)),
-            transforms.ColorJitter(brightness=0.1, contrast=0.1),
-            transforms.ToTensor(),
-            transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-        ]),
+        _finish(_resize_crop(image_size)),
+        _finish(_resize_crop(larger)),
+        _finish(
+            _resize_crop(image_size)
+            + [transforms.RandomHorizontalFlip(p=1.0)]
+        ),
+        _finish(
+            _resize_crop(larger)
+            + [transforms.RandomHorizontalFlip(p=1.0)]
+        ),
+        _finish(
+            _resize_crop(image_size)
+            + [transforms.ColorJitter(brightness=0.1, contrast=0.1)]
+        ),
     ]
 
 
@@ -176,11 +171,11 @@ def evaluate_tta(model, dataloader, criterion, device, tta_transforms=None, imag
                     device=device,
                 )
 
+                # Đọc ảnh gốc 1 lần rồi áp tất cả transform TTA (tránh I/O lặp lại)
+                originals = [_load_original(i) for i in batch_indices]
                 probs_sum = torch.zeros(len(batch_indices), num_classes, device=device)
                 for tta_tf in tta_transforms:
-                    images = torch.stack(
-                        [tta_tf(_load_original(i)) for i in batch_indices]
-                    ).to(device)
+                    images = torch.stack([tta_tf(img) for img in originals]).to(device)
                     probs_sum += torch.softmax(model(images), dim=1)
 
                 avg_probs = probs_sum / len(tta_transforms)
@@ -249,24 +244,35 @@ def get_class_balanced_sampler(dataset, num_classes):
 
 
 class EarlyStopping:
-    """Dừng huấn luyện sớm khi val_loss không cải thiện."""
+    """Dừng huấn luyện sớm khi metric theo dõi không cải thiện."""
 
-    def __init__(self, patience: int = 5, min_delta: float = 0.001):
+    def __init__(self, patience: int = 5, min_delta: float = 0.001, mode: str = "min"):
+        if mode not in ("min", "max"):
+            raise ValueError("mode phải là 'min' hoặc 'max'")
         self.patience = patience
         self.min_delta = min_delta
+        self.mode = mode
         self.counter = 0
-        self.best_loss = float("inf")
+        self.best_loss = float("inf") if mode == "min" else float("-inf")
         self.should_stop = False
 
-    def __call__(self, val_loss):
-        if val_loss < self.best_loss - self.min_delta:
-            self.best_loss = val_loss
+    def __call__(self, metric):
+        if self.mode == "min":
+            improved = metric < self.best_loss - self.min_delta
+        else:
+            improved = metric > self.best_loss + self.min_delta
+
+        if improved:
+            self.best_loss = metric
             self.counter = 0
         else:
             self.counter += 1
             if self.counter >= self.patience:
                 self.should_stop = True
-                print(f"[INFO] Early stopping: val_loss không cải thiện trong {self.patience} epoch")
+                print(
+                    f"[INFO] Early stopping: metric không cải thiện "
+                    f"trong {self.patience} epoch"
+                )
 
 
 def plot_history(history: dict, save_path: str):
@@ -322,11 +328,20 @@ def fit_two_phase(
     scheduler_t_mult: int = 2,
     scheduler_eta_min: float = 1e-6,
     early_stopping_min_delta: float = 0.001,
+    es_monitor: str = "val_acc",
 ):
     """
     Huấn luyện 2 giai đoạn và trả về (model, history, best_val_acc).
     Dùng chung cho train() và k-fold cross-validation.
+
+    ``es_monitor`` quyết định cả metric lưu best model lẫn metric early stopping
+    để tránh lệch hành vi (mặc định: val_acc).
     """
+    if es_monitor not in ("val_acc", "val_loss"):
+        raise ValueError("es_monitor phải là 'val_acc' hoặc 'val_loss'")
+    monitor_mode = "max" if es_monitor == "val_acc" else "min"
+    best_metric = float("-inf") if monitor_mode == "max" else float("inf")
+
     scaler = GradScaler(device.type) if use_amp and device.type == "cuda" else None
     history = {"train_loss": [], "train_acc": [], "val_loss": [], "val_acc": []}
     best_val_acc = 0.0
@@ -347,7 +362,9 @@ def fit_two_phase(
     scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
         optimizer, T_0=scheduler_t0, T_mult=scheduler_t_mult, eta_min=scheduler_eta_min
     )
-    early_stopping = EarlyStopping(patience=patience, min_delta=early_stopping_min_delta)
+    early_stopping = EarlyStopping(
+        patience=patience, min_delta=early_stopping_min_delta, mode=monitor_mode
+    )
 
     for epoch in range(1, epochs_phase1 + 1):
         start_time = time.time()
@@ -372,15 +389,20 @@ def fit_two_phase(
                 f"Time: {elapsed:.1f}s"
             )
 
-        # Save best model
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
+        # Save best model theo cùng metric với early stopping
+        metric = val_acc if es_monitor == "val_acc" else val_loss
+        improved = (
+            metric > best_metric if monitor_mode == "max" else metric < best_metric
+        )
+        if improved:
+            best_metric = metric
             torch.save(model.state_dict(), checkpoint_path)
             if verbose:
-                print(f"  Saved best model (val_acc: {val_acc:.4f})")
+                print(f"  Saved best model ({es_monitor}: {metric:.4f})")
+        best_val_acc = max(best_val_acc, val_acc)
 
         scheduler.step()
-        early_stopping(val_loss)
+        early_stopping(metric)
         if early_stopping.should_stop:
             break
 
@@ -406,7 +428,9 @@ def fit_two_phase(
     scheduler = optim.lr_scheduler.CosineAnnealingWarmRestarts(
         optimizer, T_0=scheduler_t0, T_mult=scheduler_t_mult, eta_min=scheduler_eta_min
     )
-    early_stopping = EarlyStopping(patience=patience, min_delta=early_stopping_min_delta)
+    early_stopping = EarlyStopping(
+        patience=patience, min_delta=early_stopping_min_delta, mode=monitor_mode
+    )
 
     for epoch in range(1, epochs_phase2 + 1):
         start_time = time.time()
@@ -431,19 +455,38 @@ def fit_two_phase(
                 f"Time: {elapsed:.1f}s"
             )
 
-        if val_acc > best_val_acc:
-            best_val_acc = val_acc
+        metric = val_acc if es_monitor == "val_acc" else val_loss
+        improved = (
+            metric > best_metric if monitor_mode == "max" else metric < best_metric
+        )
+        if improved:
+            best_metric = metric
             torch.save(model.state_dict(), checkpoint_path)
             if verbose:
-                print(f"  Saved best model (val_acc: {val_acc:.4f})")
+                print(f"  Saved best model ({es_monitor}: {metric:.4f})")
+        best_val_acc = max(best_val_acc, val_acc)
 
         scheduler.step()
-        early_stopping(val_loss)
+        early_stopping(metric)
         if early_stopping.should_stop:
             break
 
     if os.path.exists(checkpoint_path):
         model.load_state_dict(torch.load(checkpoint_path, weights_only=True))
+
+    # Lưu state đầy đủ để có thể resume/điều tra sau này (best_model.pt vẫn là state_dict)
+    state_path = Path(checkpoint_path).parent / "training_state.pt"
+    torch.save(
+        {
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "scheduler_state": scheduler.state_dict(),
+            "history": history,
+            "best_val_acc": best_val_acc,
+            "es_monitor": es_monitor,
+        },
+        state_path,
+    )
 
     return model, history, best_val_acc
 
@@ -474,7 +517,8 @@ def train(
     scheduler_t_mult: int = 2,
     scheduler_eta_min: float = 1e-6,
     early_stopping_min_delta: float = 0.001,
-    num_workers: int = 0,
+    es_monitor: str = "val_acc",
+    num_workers: int = None,
 ):
     """
     Huấn luyện model 2 giai đoạn:
@@ -484,6 +528,8 @@ def train(
     """
     if image_size is None:
         image_size = IMG_SIZE
+    if num_workers is None:
+        num_workers = min(4, os.cpu_count() or 1)
 
     set_seed(seed)
 
@@ -491,6 +537,7 @@ def train(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[INFO] Using device: {device}")
     print(f"[INFO] Image size: {image_size}")
+    print(f"[INFO] DataLoader workers: {num_workers}")
     print(f"[INFO] Seed: {seed}")
     print(f"[INFO] AMP: {'Enabled' if use_amp and device.type == 'cuda' else 'Disabled'}")
     print(f"[INFO] Class-balanced sampler: {'Enabled' if use_balanced_sampler else 'Disabled'}")
@@ -500,20 +547,15 @@ def train(
         data_dir, batch_size=batch_size, image_size=image_size, num_workers=num_workers
     )
 
-    # Class-balanced sampler cho train
+    # Class-balanced sampler cho train (tái dùng dataset đã tạo, không load lại)
     if use_balanced_sampler:
-        from torchvision import datasets
-        train_dataset = datasets.ImageFolder(
-            root=os.path.join(data_dir, "train"),
-            transform=get_train_transforms(image_size),
-        )
+        train_dataset = dataloaders["train"].dataset
         sampler = get_class_balanced_sampler(train_dataset, num_classes)
         dataloaders["train"] = torch.utils.data.DataLoader(
             train_dataset,
             batch_size=batch_size,
             sampler=sampler,
-            num_workers=num_workers,
-            pin_memory=device.type == "cuda",
+            **loader_kwargs(num_workers, device.type == "cuda"),
         )
         print(f"[INFO] Applied class-balanced sampler")
 
@@ -534,6 +576,46 @@ def train(
     with open(os.path.join(model_dir, "class_names.json"), "w", encoding="utf-8") as f:
         json.dump(class_names, f, ensure_ascii=False, indent=2)
     save_preprocess_meta(model_dir, image_size, IMAGENET_MEAN, IMAGENET_STD)
+    save_run_config(
+        model_dir,
+        {
+            "data_dir": str(data_dir),
+            "image_size": image_size,
+            "batch_size": batch_size,
+            "num_workers": num_workers,
+            "seed": seed,
+            "epochs_phase1": epochs_phase1,
+            "epochs_phase2": epochs_phase2,
+            "lr_phase1": lr_phase1,
+            "lr_phase2": lr_phase2,
+            "patience": patience,
+            "use_amp": use_amp,
+            "use_balanced_sampler": use_balanced_sampler,
+            "pretrained": pretrained,
+            "dropout": dropout,
+            "label_smoothing": label_smoothing,
+            "weight_decay": weight_decay,
+            "grad_clip": grad_clip,
+            "unfreeze_blocks": unfreeze_blocks,
+            "use_tta": use_tta,
+            "optimizer": {
+                "name": "adamw",
+                "betas": list(optimizer_betas),
+                "eps": optimizer_eps,
+            },
+            "scheduler": {
+                "name": "cosine_annealing_warm_restarts",
+                "T_0": scheduler_t0,
+                "T_mult": scheduler_t_mult,
+                "eta_min": scheduler_eta_min,
+            },
+            "early_stopping": {
+                "patience": patience,
+                "min_delta": early_stopping_min_delta,
+                "monitor": es_monitor,
+            },
+        },
+    )
 
     model, history, best_val_acc = fit_two_phase(
         model,
@@ -557,6 +639,7 @@ def train(
         scheduler_t_mult=scheduler_t_mult,
         scheduler_eta_min=scheduler_eta_min,
         early_stopping_min_delta=early_stopping_min_delta,
+        es_monitor=es_monitor,
     )
 
     model.load_state_dict(torch.load(os.path.join(model_dir, "best_model.pt"), weights_only=True))

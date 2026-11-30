@@ -64,6 +64,26 @@ class TestEarlyStopping:
         es(0.85)
         assert es.counter == 0
 
+    def test_mode_max_tracks_higher_better(self):
+        es = EarlyStopping(patience=2, min_delta=0.01, mode="max")
+        es(0.5)
+        assert es.best_loss == 0.5
+        es(0.6)
+        assert es.counter == 0
+        es(0.59)
+        assert es.counter == 1
+
+    def test_mode_max_stops_without_improvement(self):
+        es = EarlyStopping(patience=2, mode="max")
+        es(0.9)
+        es(0.9)
+        es(0.9)
+        assert es.should_stop is True
+
+    def test_invalid_mode_raises(self):
+        with pytest.raises(ValueError):
+            EarlyStopping(mode="avg")
+
 
 class SimpleFlattenModel(nn.Module):
     """Model đơn giản flatten + linear cho test."""
