@@ -54,6 +54,7 @@ def train_kwargs_from_config(path) -> dict:
         "use_balanced_sampler": bool(reg_cfg.get("balanced_sampling", True)),
         "grad_clip": float(reg_cfg.get("gradient_clipping", 1.0)),
         "image_size": int(data_cfg.get("image_size", 224)),
+        "model_name": str(model_cfg.get("name", "efficientnet_b0")),
         "pretrained": bool(model_cfg.get("pretrained", True)),
         "dropout": float(model_cfg.get("dropout", 0.4)),
         "label_smoothing": float(loss_cfg.get("label_smoothing", 0.1)),

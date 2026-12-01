@@ -218,7 +218,7 @@ def empty_state(title, description, emoji="🖼️"):
 # ==================== Chọn model (sidebar) ====================
 candidate_dirs = [
     d
-    for d in (project_root / "models", project_root / "models_clean")
+    for d in (project_root / "models",)
     if (d / "best_model.pt").exists() or has_ensemble(d)
 ]
 if not candidate_dirs:
@@ -250,10 +250,10 @@ st.markdown(
     <div class="hero">
         <span class="hero-badge">🍎 Fruit Recognition</span>
         <h1>Nhận diện trái cây</h1>
-        <p>Chụp hoặc tải ảnh lên — model MobileNetV3-Large sẽ dự đoán loại trái cây
+        <p>Chụp hoặc tải ảnh lên — model EfficientNet-B0 sẽ dự đoán loại trái cây
         kèm độ tin cậy chỉ trong vài giây.</p>
         <div class="hero-chips">
-            <span>⚡ MobileNetV3-Large</span>
+            <span>⚡ EfficientNet-B0</span>
             <span>🎯 {n_classes} lớp</span>
             <span>🖼️ {image_size}</span>
             <span>🧠 PyTorch</span>
@@ -321,7 +321,7 @@ with tab_upload:
 # ==================== Footer ====================
 st.markdown(
     '<div class="footer-note">'
-    "Fruit Recognition · Transfer Learning với MobileNetV3-Large · PyTorch"
+    "Fruit Recognition · Transfer Learning với EfficientNet-B0 · PyTorch"
     "</div>",
     unsafe_allow_html=True,
 )

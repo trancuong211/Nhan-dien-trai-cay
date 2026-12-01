@@ -1,34 +1,125 @@
 # 🍎 Fruit Recognition — Nhận diện trái cây bằng AI
 
 Ứng dụng nhận diện **5 loại trái cây** (`apple`, `banana`, `mango`, `orange`, `watermelon`)
-bằng **Transfer Learning** với **MobileNetV3-Large** (PyTorch), kèm web demo Streamlit
+bằng **Transfer Learning** với **EfficientNet-B0** (PyTorch), kèm web demo Streamlit
 chạy được trên CPU.
 
-- **Backbone:** MobileNetV3-Large (pretrained ImageNet), ~4.2M params
+- **Backbone:** EfficientNet-B0 (pretrained ImageNet), ~5.3M params
 - **Input:** 224×224 RGB, chuẩn hóa ImageNet
 - **Training:** 2 giai đoạn (freeze → fine-tune), AMP, label smoothing, balanced sampling, TTA
-- **Kết quả:** 95.92% test accuracy trên `data/`, 89.09% trên split sạch `data_clean/`
+- **Kết quả:** 100% test accuracy (49 ảnh) trên `data/` với EfficientNet-B0 (TTA 97.96%)
 
-## Kết quả
+---
+
+## 🚀 Cách chạy project
+
+### Yêu cầu
+- Python 3.10+
+- PyTorch / Torchvision (khuyến nghị GPU + CUDA để bật AMP, train nhanh hơn)
+- RAM 8GB+ (khuyến nghị 16GB)
+
+`requirements.txt` đã pin version để build tái lập. Nếu cần nâng cấp, sửa có chủ đích rồi
+chạy lại test.
+
+### 1. Cài đặt
+
+```bash
+# Virtual environment (khuyến nghị)
+python -m venv venv
+# Windows:
+venv\Scripts\activate
+# Linux/Mac:
+source venv/bin/activate
+
+# PyTorch (chọn đúng phiên bản CUDA)
+# CPU only:
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+# CUDA 11.8:
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
+# CUDA 12.1:
+pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
+
+# Các thư viện còn lại
+pip install -r requirements.txt
+
+# (Optional) Development dependencies
+pip install -r requirements-dev.txt
+```
+
+Kiểm tra nhanh:
+
+```bash
+python -c "import torch; print('PyTorch:', torch.__version__); print('CUDA:', torch.cuda.is_available())"
+python -c "import streamlit; print('Streamlit:', streamlit.__version__)"
+```
+
+### 2. Chuẩn bị dữ liệu
+
+Dữ liệu cần đúng cấu trúc `data/train`, `data/val`, `data/test`, mỗi split có 5 thư mục lớp.
+
+```bash
+# Tải dataset từ Kaggle (~100MB) và tổ chức vào data/
+python src/download_data.py
+```
+
+Hoặc dùng Fruits-360 (Kaggle), xem chi tiết ở mục [Dữ liệu](#-dữ-liệu).
+
+### 3. Huấn luyện (hoặc tải model có sẵn)
+
+```bash
+# Full training (khuyến nghị, dùng config YAML)
+python scripts/retrain.py --config configs/train_config.yaml
+
+# Train nhanh cho CPU
+python scripts/fast_retrain.py --config configs/train_config.yaml
+```
+
+Nếu không muốn train, xem [Tải model có sẵn](#-tải-model-có-sẵn-không-cần-train).
+
+### 4. Chạy web demo
+
+```bash
+python -m streamlit run app/streamlit_app.py
+```
+
+Mở `http://localhost:8501`, chọn tab **Camera** hoặc **Tải ảnh lên**.
+
+### 5. Dự đoán nhanh từ CLI
+
+```bash
+python src/predict.py path/to/fruit.jpg
+python src/predict.py path/to/fruit.jpg models --top-k 5
+```
+
+### 6. Đánh giá model
+
+```bash
+python src/evaluate.py
+```
+
+> Tóm tắt luồng: **cài dependencies → có `data/` → train (hoặc tải model) → chạy Streamlit**.
+
+---
+
+## 📊 Kết quả
 
 | Bộ model | Dữ liệu | Test Accuracy | Macro F1 | Best Val Acc |
 |----------|---------|---------------|----------|--------------|
-| `models/` | `data/` (382/48/49 ảnh) | **95.92%** | 0.9560 | 95.83% |
-| `models_clean/` | `data_clean/` (255/55/55 ảnh) | **89.09%** | 0.8921 | 96.36% |
+| `models/` | `data/` (382/48/49 ảnh) | **100.00%** | 1.0000 | 100.00% |
 
-- Cả hai bộ đều là MobileNetV3-Large, `image_size=224`, ~4.2M params.
-- Kết quả đo bằng `scripts/fast_retrain.py` (không bật TTA). Có thể đánh giá lại và sinh
-  classification report/confusion matrix bằng `src/evaluate.py`.
+- `models/` dùng EfficientNet-B0, `image_size=224`, ~5.3M params, vừa retrain lại.
+- Kết quả đo bằng `scripts/retrain.py` + `src/evaluate.py` (TTA 97.96%).
 - `data/` có thể còn ảnh trùng giữa các split nên accuracy bị lạm phát; `data_clean/`
   được tạo bởi `scripts/make_clean_split.py` (chống leakage) nên phản ánh khả năng
   tổng quát thực tế hơn.
 
 Các cặp lớp hay nhầm lẫn (từ `src/evaluate.py`):
 
-- `models/`: `banana → apple` (1), `banana → orange` (1)
-- `models_clean/`: `mango → watermelon` (2), `apple → mango` (1), `orange → banana` (1), ...
+- `models/`: không có (test accuracy 100%)
 
-## Cấu trúc dự án
+---
+
+## 📁 Cấu trúc dự án
 
 ```
 fruit-recognition/
@@ -63,7 +154,7 @@ fruit-recognition/
 │   └── test/<class>/
 │
 ├── models/                        # gitignore file .pt, giữ metadata
-│   ├── best_model.pt              # MobileNetV3-Large
+│   ├── best_model.pt              # EfficientNet-B0
 │   ├── class_names.json
 │   ├── preprocess.json            # image_size/mean/std dùng khi inference
 │   ├── run_config.json            # Hyperparameters + phiên bản môi trường
@@ -72,8 +163,6 @@ fruit-recognition/
 │   ├── tta_results.txt
 │   ├── confusion_matrix.png
 │   └── classification_report.txt
-│
-├── models_clean/                  # model huấn luyện trên data_clean/
 │
 ├── notebooks/
 │   └── exploration.ipynb
@@ -90,52 +179,12 @@ fruit-recognition/
 │   ├── download_data.py           # Tải dataset Kaggle
 │   └── utils.py                   # seed, metadata, run config
 │
-└── tests/                         # pytest (70 tests)
+└── tests/                         # pytest
 ```
 
-## Cài đặt
+---
 
-### Yêu cầu
-- Python 3.10+
-- PyTorch 2.4+ (khuyến nghị GPU + CUDA để bật AMP, train nhanh hơn)
-- RAM 8GB+ (khuyến nghị 16GB)
-
-`requirements.txt` đã pin version để build tái lập. Nếu cần nâng cấp, sửa có chủ đích rồi
-chạy lại test.
-
-### Cài dependencies
-
-```bash
-# 1. Virtual environment (khuyến nghị)
-python -m venv venv
-# Windows:
-venv\Scripts\activate
-# Linux/Mac:
-source venv/bin/activate
-
-# 2. PyTorch (chọn đúng phiên bản CUDA)
-# CPU only:
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-# CUDA 11.8:
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu118
-# CUDA 12.1:
-pip install torch torchvision --index-url https://download.pytorch.org/whl/cu121
-
-# 3. Các thư viện còn lại
-pip install -r requirements.txt
-
-# 4. (Optional) Development dependencies
-pip install -r requirements-dev.txt
-```
-
-Kiểm tra nhanh:
-
-```bash
-python -c "import torch; print('PyTorch:', torch.__version__); print('CUDA:', torch.cuda.is_available())"
-python -c "import streamlit; print('Streamlit:', streamlit.__version__)"
-```
-
-## Dữ liệu
+## 📦 Dữ liệu
 
 Cấu trúc bắt buộc (mỗi split có đúng 5 thư mục lớp, tên lớp trùng nhau):
 
@@ -196,7 +245,9 @@ python scripts/make_clean_split.py
 Gộp ảnh trùng (MD5, tùy chọn gần trùng), chia stratified theo nhóm ảnh duy nhất và ghi
 ra `data_clean/` kèm báo cáo `clean_split_report.txt`.
 
-## Huấn luyện
+---
+
+## 🏋️ Huấn luyện
 
 ### 1. Full training (khuyến nghị, GPU + AMP)
 
@@ -221,7 +272,7 @@ python scripts/retrain.py --config configs/train_config.yaml
 ```bash
 python scripts/fast_retrain.py
 # tùy chọn thư mục dữ liệu/model
-python scripts/fast_retrain.py --data-dir data_clean --model-dir models_clean
+python scripts/fast_retrain.py --data-dir data --model-dir models
 # dùng config + tùy chỉnh số epoch/worker
 python scripts/fast_retrain.py --config configs/train_config.yaml --epochs-phase2 10 --num-workers 2
 ```
@@ -249,6 +300,7 @@ from src.train import train
 train(
     data_dir="data",
     model_dir="models",
+    model_name="efficientnet_b0",
     epochs_phase1=15,
     epochs_phase2=20,
     batch_size=32,
@@ -262,7 +314,9 @@ train(
 )
 ```
 
-## Đánh giá
+---
+
+## 📈 Đánh giá
 
 ```bash
 # Đánh giá models/ trên data/
@@ -272,7 +326,7 @@ python src/evaluate.py
 Hoặc chỉ định thư mục:
 
 ```bash
-python -c "from src.evaluate import evaluate_model; evaluate_model(data_dir='data_clean', model_dir='models_clean')"
+python -c "from src.evaluate import evaluate_model; evaluate_model(data_dir='data', model_dir='models')"
 ```
 
 Output: accuracy, classification report (precision/recall/F1), confusion matrix và top
@@ -287,9 +341,11 @@ import torch, torch.nn as nn
 from src.model import create_model
 from src.train import evaluate_tta
 from src.data_preprocessing import create_dataloaders
+from src.utils import load_model_name
 
 dataloaders, _, num_classes = create_dataloaders('data')
-model = create_model(num_classes, pretrained=False, freeze_base=False)
+model = create_model(num_classes, pretrained=False, freeze_base=False,
+                     model_name=load_model_name('models'))
 model.load_state_dict(torch.load('models/best_model.pt', map_location='cpu'))
 criterion = nn.CrossEntropyLoss(label_smoothing=0.1)
 loss, acc, preds, labels = evaluate_tta(model, dataloaders['test'], criterion, torch.device('cpu'))
@@ -300,7 +356,9 @@ print(f'TTA Accuracy: {acc:.4f}')
 > Eval/TTA dùng `Resize(cạnh ngắn) + CenterCrop` để giữ tỉ lệ ảnh (không bị méo như
 > resize vuông trực tiếp).
 
-## Dự đoán
+---
+
+## 🔮 Dự đoán
 
 ```bash
 # 1 ảnh
@@ -336,15 +394,16 @@ for img_path in Path("test_images").glob("*.jpg"):
     print(f"{img_path.name}: {label} ({conf*100:.1f}%)")
 ```
 
-## Chạy ứng dụng demo
+---
+
+## 🖥️ Web demo
 
 ```bash
 python -m streamlit run app/streamlit_app.py
 ```
 
 Mở `http://localhost:8501`, chọn tab **Camera** hoặc **Tải ảnh lên**. Sidebar cho phép
-chọn model (`models/` hoặc `models_clean/`) và chế độ Single/Ensemble; kết quả hiển thị
-top-3 kèm độ tin cậy.
+chọn model (`models/`) và chế độ Single/Ensemble; kết quả hiển thị top-3 kèm độ tin cậy.
 
 > **Windows:** nếu gặp `streamlit is not recognized`, dùng `python -m streamlit ...`
 > hoặc thêm thư mục `Scripts` của Python vào `PATH`:
@@ -368,14 +427,18 @@ Mount model từ máy host (nếu muốn dùng model ngoài image):
 docker run --rm -p 8501:8501 -v "$(pwd)/models:/app/models" fruit-recognition
 ```
 
-## Export ONNX
+---
+
+## 📤 Export ONNX
 
 ```bash
 python -c "
 import torch
 from src.model import create_model
+from src.utils import load_model_name
 
-model = create_model(5, pretrained=False, freeze_base=False)
+model = create_model(5, pretrained=False, freeze_base=False,
+                     model_name=load_model_name('models'))
 model.load_state_dict(torch.load('models/best_model.pt', map_location='cpu'))
 model.eval()
 
@@ -388,7 +451,9 @@ print('Exported to models/fruit_classifier.onnx')
 "
 ```
 
-## Tải model có sẵn (không cần train)
+---
+
+## ⬇️ Tải model có sẵn (không cần train)
 
 Cấu hình nguồn qua CLI hoặc biến môi trường (không hard-code repo/ID):
 
@@ -404,17 +469,19 @@ python scripts/download_model.py --source gdrive \
 # HF_REPO_ID=<user>/<repo> python scripts/download_model.py --source hf
 ```
 
-Model được lưu vào `models/`. Lưu ý: checkpoint phải được train bằng MobileNetV3-Large
-cùng số lớp thì mới load được.
+Model được lưu vào `models/`. Lưu ý: checkpoint phải được train bằng cùng backbone
+(`model.name` trong config) và cùng số lớp thì mới load được.
 
-## Tùy chỉnh
+---
+
+## ⚙️ Tùy chỉnh
 
 Sửa `configs/train_config.yaml` (được `scripts/retrain.py` và `scripts/fast_retrain.py`
 đọc qua `src/config.py`):
 
 ```yaml
 model:
-  name: "mobilenet_v3_large"
+  name: "efficientnet_b0"   # hỗ trợ efficientnet_b0..b7
   pretrained: true
   num_classes: 5
   freeze_base: true
@@ -463,18 +530,24 @@ evaluation:
 
 Augmentation được định nghĩa trong `src/data_preprocessing.py`.
 
-## Tái lập kết quả
+---
+
+## 🔁 Tái lập kết quả
 
 - `set_seed()` cố định seed cho Python/NumPy/PyTorch và seed cả DataLoader worker.
 - Mỗi lần train ghi `run_config.json` (hyperparameters + phiên bản Python/torch/numpy)
   và `training_state.pt` (optimizer/scheduler/history) để điều tra hoặc mở rộng resume.
 - `best_model.pt` vẫn là `state_dict` thuần để inference/export tương thích.
 
-## Kiểm thử
+---
+
+## ✅ Kiểm thử
 
 ```bash
 python -m pytest -q
 ```
+
+---
 
 ## License
 

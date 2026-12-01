@@ -1,8 +1,6 @@
-TTA Test Accuracy: 0.9388
-Standard Test Accuracy: 0.9388
-TTA Improvement: +0.00%
+TTA Test Accuracy: 0.9796
+Standard Test Accuracy: 1.0000
+TTA Improvement: -2.04%
 
 Top confused pairs:
-  apple -> banana: 1
-  banana -> orange: 1
-  mango -> orange: 1
+  apple -> orange: 1

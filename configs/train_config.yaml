@@ -2,7 +2,7 @@
 # Used by src/train.py
 
 model:
-  name: "mobilenet_v3_large"
+  name: "efficientnet_b0"
   pretrained: true
   num_classes: 5
   freeze_base: true

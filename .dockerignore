@@ -53,7 +53,6 @@ data_clean/
 
 # Model exports (weights are kept so the demo image can run out of the box)
 models/*.onnx
-models_clean/*.onnx
 
 # Notebooks
 notebooks/.ipynb_checkpoints/

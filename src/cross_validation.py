@@ -122,6 +122,7 @@ def evaluate_ensemble(
     batch_size: int,
     device,
     num_workers: int = 0,
+    model_name: str = "efficientnet_b0",
 ):
     """Đánh giá ensemble (trung bình xác suất các fold) trên tập test."""
     test_root = Path(data_dir) / "test"
@@ -150,7 +151,10 @@ def evaluate_ensemble(
     for k in range(1, n_splits + 1):
         model_path = folds_dir / f"fold_{k}.pt"
         model = create_model(
-            num_classes=len(class_names), pretrained=False, freeze_base=False
+            num_classes=len(class_names),
+            pretrained=False,
+            freeze_base=False,
+            model_name=model_name,
         )
         model.load_state_dict(
             torch.load(model_path, map_location=device, weights_only=True)
@@ -198,6 +202,7 @@ def run_kfold(
     image_size: int = None,
     seed: int = 42,
     pretrained: bool = True,
+    model_name: str = "efficientnet_b0",
     unfreeze_blocks: int = 8,
     num_workers: int = None,
 ):
@@ -257,7 +262,10 @@ def run_kfold(
         )
 
         model = create_model(
-            num_classes=num_classes, pretrained=pretrained, freeze_base=True
+            num_classes=num_classes,
+            pretrained=pretrained,
+            freeze_base=True,
+            model_name=model_name,
         ).to(device)
 
         checkpoint_path = str(folds_dir / f"fold_{k}.pt")
@@ -292,6 +300,7 @@ def run_kfold(
         batch_size,
         device,
         num_workers=num_workers,
+        model_name=model_name,
     )
 
     val_accs = np.array([r["val_acc"] for r in fold_results])
@@ -299,6 +308,7 @@ def run_kfold(
         "n_splits": n_splits,
         "image_size": image_size,
         "seed": seed,
+        "model_name": model_name,
         "class_names": class_names,
         "folds": fold_results,
         "cv_mean_val_acc": float(val_accs.mean()),
@@ -354,6 +364,7 @@ def main():
     parser.add_argument("--no-amp", action="store_true")
     parser.add_argument("--no-balanced-sampler", action="store_true")
     parser.add_argument("--no-pretrained", action="store_true")
+    parser.add_argument("--model-name", default="efficientnet_b0")
     args = parser.parse_args()
 
     run_kfold(
@@ -371,6 +382,7 @@ def main():
         image_size=args.image_size,
         seed=args.seed,
         pretrained=not args.no_pretrained,
+        model_name=args.model_name,
         unfreeze_blocks=args.unfreeze_blocks,
         num_workers=args.num_workers,
     )

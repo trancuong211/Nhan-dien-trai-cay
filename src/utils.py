@@ -71,3 +71,16 @@ def load_preprocess_meta(model_dir: str, default_image_size: int = 224) -> dict:
     meta.setdefault("mean", None)
     meta.setdefault("std", None)
     return meta
+
+
+def load_model_name(model_dir: str, default: str = "efficientnet_b0") -> str:
+    """Đọc tên backbone từ run_config.json; fallback về mặc định nếu chưa có."""
+    path = Path(model_dir) / "run_config.json"
+    if not path.exists():
+        return default
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data.get("config", {}).get("model_name") or default
+    except (json.JSONDecodeError, OSError):
+        return default

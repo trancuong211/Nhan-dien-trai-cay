@@ -505,6 +505,7 @@ def train(
     image_size: int = None,
     seed: int = 42,
     pretrained: bool = True,
+    model_name: str = "efficientnet_b0",
     dropout: float = 0.4,
     label_smoothing: float = 0.1,
     weight_decay: float = 1e-4,
@@ -565,6 +566,7 @@ def train(
         pretrained=pretrained,
         freeze_base=True,
         dropout=dropout,
+        model_name=model_name,
     )
     model = model.to(device)
 
@@ -592,6 +594,7 @@ def train(
             "use_amp": use_amp,
             "use_balanced_sampler": use_balanced_sampler,
             "pretrained": pretrained,
+            "model_name": model_name,
             "dropout": dropout,
             "label_smoothing": label_smoothing,
             "weight_decay": weight_decay,
