@@ -5,7 +5,6 @@ Hỗ trợ: Camera (webcam) hoặc Upload ảnh.
 Chạy: python -m streamlit run app/streamlit_app.py
 """
 import html
-import json
 import sys
 from pathlib import Path
 
@@ -32,45 +31,6 @@ st.markdown(
             max-width: 1120px;
             padding-top: 2rem;
             padding-bottom: 2.5rem;
-        }
-
-        /* Hero */
-        .hero {
-            background: linear-gradient(135deg, #ff7a59 0%, #ffb347 55%, #ffd166 100%);
-            border-radius: 22px;
-            padding: 30px 34px;
-            color: #3a2410;
-            box-shadow: 0 18px 40px rgba(255, 122, 89, .22);
-            margin-bottom: 26px;
-        }
-        .hero-badge {
-            display: inline-block;
-            background: rgba(255, 255, 255, .55);
-            border-radius: 999px;
-            padding: 5px 14px;
-            font-size: .82rem;
-            font-weight: 700;
-            letter-spacing: .02em;
-        }
-        .hero h1 {
-            margin: 14px 0 6px;
-            font-size: 2.15rem;
-            font-weight: 800;
-            line-height: 1.15;
-        }
-        .hero p {
-            margin: 0;
-            max-width: 640px;
-            font-size: 1rem;
-            opacity: .85;
-        }
-        .hero-chips { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 8px; }
-        .hero-chips span {
-            background: rgba(255, 255, 255, .55);
-            border-radius: 999px;
-            padding: 6px 13px;
-            font-size: .8rem;
-            font-weight: 600;
         }
 
         /* Result card */
@@ -101,7 +61,6 @@ st.markdown(
             margin: 2px 0;
             text-transform: capitalize;
         }
-        .top-pred-conf { font-size: .9rem; font-weight: 600; opacity: .8; }
 
         /* Empty state */
         .empty-state {
@@ -114,36 +73,10 @@ st.markdown(
         .empty-state .emoji { font-size: 2.2rem; }
         .empty-state h4 { margin: 8px 0 4px; }
         .empty-state p { margin: 0; opacity: .7; font-size: .92rem; }
-
-        .footer-note {
-            text-align: center;
-            color: var(--text-color);
-            opacity: .45;
-            font-size: .82rem;
-            padding-top: 10px;
-        }
     </style>
     """,
     unsafe_allow_html=True,
 )
-
-
-def load_model_meta(model_dir=None):
-    """Đọc metadata nhẹ, không import torch để server khởi động nhanh."""
-    model_dir = Path(model_dir) if model_dir is not None else project_root / "models"
-    n_classes = "—"
-    image_size = "—"
-    try:
-        with open(model_dir / "class_names.json", encoding="utf-8") as f:
-            n_classes = len(json.load(f))
-    except (OSError, ValueError, TypeError):
-        pass
-    try:
-        with open(model_dir / "preprocess.json", encoding="utf-8") as f:
-            image_size = f"{int(json.load(f)['image_size'])}px"
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
-    return n_classes, image_size
 
 
 @st.cache_resource
@@ -160,22 +93,21 @@ def has_ensemble(model_dir: Path) -> bool:
 
 
 def build_result_html(results):
-    """Tạo HTML cho kết quả dự đoán chính."""
-    top_label, top_conf = results[0]
+    """Tạo HTML cho kết quả dự đoán."""
+    top_label = results[0][0]
 
     return (
         '<div class="result-card">'
         '<div class="top-pred">'
-        '<div class="top-pred-label">Dự đoán chính</div>'
+        '<div class="top-pred-label">Dự đoán</div>'
         f'<div class="top-pred-name">{html.escape(str(top_label))}</div>'
-        f'<div class="top-pred-conf">Độ tin cậy {top_conf * 100:.1f}%</div>'
         '</div>'
         '</div>'
     )
 
 
 def display_results(image, caption="Ảnh đầu vào", model_dir=None, use_ensemble=False):
-    """Hiển thị ảnh và kết quả dự đoán (top-3)."""
+    """Hiển thị ảnh và kết quả dự đoán."""
     col_img, col_result = st.columns([1, 1], gap="large")
 
     with col_img:
@@ -187,16 +119,11 @@ def display_results(image, caption="Ảnh đầu vào", model_dir=None, use_ense
         try:
             with st.spinner("Đang tải model và phân tích ảnh..."):
                 predictor = load_predictor(str(model_dir), use_ensemble)
-                results = predictor.predict_from_pil(image, top_k=3)
+                results = predictor.predict_from_pil(image, top_k=1)
             st.markdown(
                 build_result_html(results),
                 unsafe_allow_html=True,
             )
-            if len(results) > 1:
-                st.caption("Các khả năng khác")
-                for label, conf in results[1:]:
-                    st.markdown(f"**{html.escape(str(label))}** — {conf * 100:.1f}%")
-                    st.progress(min(max(float(conf), 0.0), 1.0))
         except Exception as e:
             st.error(f"Lỗi dự đoán: {e}")
             st.info("Hãy đảm bảo model đã được huấn luyện và có trong thư mục `models/`.")
@@ -215,53 +142,10 @@ def empty_state(title, description, emoji="🖼️"):
     )
 
 
-# ==================== Chọn model (sidebar) ====================
-candidate_dirs = [
-    d
-    for d in (project_root / "models",)
-    if (d / "best_model.pt").exists() or has_ensemble(d)
-]
-if not candidate_dirs:
-    candidate_dirs = [project_root / "models"]
-
-selected_model_dir = st.sidebar.selectbox(
-    "Model",
-    candidate_dirs,
-    format_func=lambda p: p.name,
-)
-
-ensemble_available = has_ensemble(selected_model_dir)
-if ensemble_available:
-    mode = st.sidebar.radio(
-        "Chế độ dự đoán", ["Single model", "Ensemble (K-fold)"]
-    )
-    use_ensemble = mode.startswith("Ensemble")
-else:
-    use_ensemble = False
-    st.sidebar.caption("Chưa có model K-fold trong thư mục này.")
-
-# ==================== Metadata model ====================
-n_classes, image_size = load_model_meta(selected_model_dir)
-model_ready = (selected_model_dir / "best_model.pt").exists() or ensemble_available
-
-# ==================== Hero ====================
-st.markdown(
-    f"""
-    <div class="hero">
-        <span class="hero-badge">🍎 Fruit Recognition</span>
-        <h1>Nhận diện trái cây</h1>
-        <p>Chụp hoặc tải ảnh lên — model EfficientNet-B0 sẽ dự đoán loại trái cây
-        kèm độ tin cậy chỉ trong vài giây.</p>
-        <div class="hero-chips">
-            <span>⚡ EfficientNet-B0</span>
-            <span>🎯 {n_classes} lớp</span>
-            <span>🖼️ {image_size}</span>
-            <span>🧠 PyTorch</span>
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+# ==================== Model ====================
+selected_model_dir = project_root / "models"
+use_ensemble = has_ensemble(selected_model_dir)
+model_ready = (selected_model_dir / "best_model.pt").exists() or use_ensemble
 
 
 if not model_ready:
@@ -316,12 +200,3 @@ with tab_upload:
             "Hỗ trợ JPG, PNG, BMP, WEBP.",
             emoji="🍇",
         )
-
-
-# ==================== Footer ====================
-st.markdown(
-    '<div class="footer-note">'
-    "Fruit Recognition · Transfer Learning với EfficientNet-B0 · PyTorch"
-    "</div>",
-    unsafe_allow_html=True,
-)
