@@ -2,7 +2,9 @@
 Streamlit App — Nhận diện trái cây.
 Chạy: python -m streamlit run app/streamlit_app.py
 """
+import base64
 import html
+import io
 import sys
 from pathlib import Path
 
@@ -423,6 +425,43 @@ def open_image(source) -> Image.Image | None:
         return None
 
 
+def image_data_uri(image: Image.Image, max_size: int = 900) -> str:
+    preview = image.copy()
+    preview.thumbnail((max_size, max_size))
+    buffer = io.BytesIO()
+    preview.save(buffer, format="JPEG", quality=85)
+    encoded = base64.b64encode(buffer.getvalue()).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
+def inject_preview_css(image: Image.Image) -> None:
+    uri = image_data_uri(image)
+    st.markdown(
+        f"""
+        <style>
+        [data-testid="stFileUploaderDropzone"] {{
+            position: relative;
+            padding-bottom: 56px;
+            background-image: url("{uri}");
+            background-repeat: no-repeat;
+            background-position: center;
+            background-size: contain;
+        }}
+        [data-testid="stFileUploaderDropzone"]::before {{ content: none !important; }}
+        [data-testid="stFileUploaderFile"] {{ display: none !important; }}
+        [data-testid="stFileUploaderDropzone"] button {{
+            position: absolute;
+            bottom: 16px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 2;
+        }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 def render_missing_model() -> None:
     st.warning("Chưa nạp được mô hình", icon=":material/warning:")
 
@@ -445,6 +484,7 @@ if not model_ready:
     render_missing_model()
 
 source = image_source_control()
+preview_image = None
 
 col_input, col_result = st.columns([1, 1], gap="large")
 
@@ -456,16 +496,17 @@ with col_input:
             "Chụp ảnh trái cây",
             label_visibility="collapsed",
         )
+        image = open_image(raw_input) if raw_input is not None else None
     else:
         raw_input = st.file_uploader(
             "Tải ảnh trái cây",
             type=IMAGE_TYPES,
+            accept_multiple_files=False,
             label_visibility="collapsed",
         )
-
-    image = open_image(raw_input) if raw_input is not None else None
-    if image is not None:
-        st.image(image, width="stretch")
+        image = open_image(raw_input) if raw_input is not None else None
+        if image is not None:
+            preview_image = image
 
 with col_result:
     st.markdown('<div class="panel-label">Kết quả</div>', unsafe_allow_html=True)
@@ -488,3 +529,6 @@ with col_result:
                 render_short_message("Không nhận được kết quả từ mô hình.")
             else:
                 st.markdown(build_result_card(results), unsafe_allow_html=True)
+
+if preview_image is not None:
+    inject_preview_css(preview_image)
