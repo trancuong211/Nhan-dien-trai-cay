@@ -69,7 +69,7 @@ def main():
             if args.ensemble
             else FruitPredictor(str(model_dir))
         )
-    except FileNotFoundError as e:
+    except (FileNotFoundError, ValueError) as e:
         print(f"[ERROR] {e}")
         sys.exit(1)
     known_classes = set(predictor.class_names)

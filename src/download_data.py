@@ -7,6 +7,17 @@ import sys
 import random
 from pathlib import Path
 
+# Dataset gốc có nhiều lớp hơn; project chỉ dùng 5 lớp này.
+TARGET_CLASSES = {"apple", "banana", "mango", "orange", "watermelon"}
+
+
+def _normalize_class_name(name: str) -> str:
+    return name.strip().lower().replace(" ", "_")
+
+
+def _is_target(name: str) -> bool:
+    return _normalize_class_name(name) in TARGET_CLASSES
+
 
 def download_fruits(data_dir: str = "data"):
     """Tai bo du lieu trai cay tu Kaggle va to chuc vao data_dir."""
@@ -61,13 +72,18 @@ def download_fruits(data_dir: str = "data"):
         sys.exit(1)
 
     available_classes = sorted(d.name for d in source_train.iterdir() if d.is_dir())
+    kept_classes = [name for name in available_classes if _is_target(name)]
     print(f"[INFO] Cac lop co san: {available_classes}")
+    print(f"[INFO] Chi giu cac lop cua project: {kept_classes}")
+    if not kept_classes:
+        print(f"[ERROR] Khong tim thay lop nao trong {sorted(TARGET_CLASSES)}")
+        sys.exit(1)
 
-    # Copy train data
+    # Copy train data (chi cac lop muc tieu)
     train_dir.mkdir(parents=True, exist_ok=True)
     for class_dir in source_train.iterdir():
-        if class_dir.is_dir():
-            dst = train_dir / class_dir.name.replace(" ", "_")
+        if class_dir.is_dir() and _is_target(class_dir.name):
+            dst = train_dir / _normalize_class_name(class_dir.name)
             shutil.copytree(class_dir, dst, dirs_exist_ok=True)
 
     # Copy test data
@@ -75,8 +91,8 @@ def download_fruits(data_dir: str = "data"):
     test_dir.mkdir(parents=True, exist_ok=True)
     if source_test:
         for class_dir in source_test.iterdir():
-            if class_dir.is_dir():
-                dst = test_dir / class_dir.name.replace(" ", "_")
+            if class_dir.is_dir() and _is_target(class_dir.name):
+                dst = test_dir / _normalize_class_name(class_dir.name)
                 shutil.copytree(class_dir, dst, dirs_exist_ok=True)
 
     # Copy/create validation data
@@ -84,8 +100,8 @@ def download_fruits(data_dir: str = "data"):
     val_dir.mkdir(parents=True, exist_ok=True)
     if source_val:
         for class_dir in source_val.iterdir():
-            if class_dir.is_dir():
-                dst = val_dir / class_dir.name.replace(" ", "_")
+            if class_dir.is_dir() and _is_target(class_dir.name):
+                dst = val_dir / _normalize_class_name(class_dir.name)
                 shutil.copytree(class_dir, dst, dirs_exist_ok=True)
     else:
         # Tach 15% tu train lam validation

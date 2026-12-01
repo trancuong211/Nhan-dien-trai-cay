@@ -77,6 +77,16 @@ class TestFruitPredictor:
         confidences = [c for _, c in results]
         assert confidences == sorted(confidences, reverse=True)
 
+    def test_class_count_mismatch_raises(self, tmp_path):
+        """class_names.json khác số lớp checkpoint phải báo lỗi rõ ràng."""
+        model = create_model(num_classes=3, pretrained=False, freeze_base=False)
+        torch.save(model.state_dict(), tmp_path / "best_model.pt")
+        with open(tmp_path / "class_names.json", "w") as f:
+            json.dump(["a", "b", "c", "d", "e"], f)
+
+        with pytest.raises(ValueError, match="lớp"):
+            FruitPredictor(model_dir=str(tmp_path))
+
 
 class TestGetPredictor:
     """Tests cho cache predictor."""

@@ -110,6 +110,7 @@ def evaluate_model(
         all_labels, all_preds,
         target_names=class_names,
         digits=4,
+        zero_division=0,
     )
     print(report)
 

@@ -14,7 +14,6 @@ from PIL import Image, UnidentifiedImageError
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-CONFIDENCE_THRESHOLD = 0.60
 IMAGE_TYPES = ["jpg", "jpeg", "png", "bmp", "webp"]
 CLASS_NAMES_VI = {
     "apple": "Táo",
@@ -66,7 +65,6 @@ def inject_css() -> None:
 
         :root {
             --fc-green: #2f5d3a;
-            --fc-green-strong: #23462c;
             --fc-accent: #b9612f;
             --fc-bg: #f8f5ee;
             --fc-surface: #fffcf6;
@@ -74,7 +72,6 @@ def inject_css() -> None:
             --fc-border: #ddd7c9;
             --fc-text: #23251f;
             --fc-muted: #6b6f62;
-            --fc-bar: #a8bfaa;
             --fc-radius: 10px;
         }
 
@@ -220,59 +217,6 @@ def inject_css() -> None:
             line-height: 1.05;
             color: var(--fc-text);
         }
-        .result-conf {
-            font-size: 1.4rem;
-            font-weight: 600;
-            color: var(--fc-green);
-            white-space: nowrap;
-        }
-        .result-conf span {
-            margin-left: 6px;
-            font-size: .8rem;
-            font-weight: 500;
-            color: var(--fc-muted);
-        }
-        .result-note {
-            margin: 16px 0 0;
-            padding: 8px 12px;
-            border: 1px solid var(--fc-border);
-            border-radius: 8px;
-            background: var(--fc-surface-2);
-            color: var(--fc-muted);
-            font-size: .85rem;
-            line-height: 1.5;
-        }
-
-        .bars {
-            display: flex;
-            flex-direction: column;
-            gap: 16px;
-            margin-top: 24px;
-        }
-        .bar-row { display: flex; flex-direction: column; gap: 8px; }
-        .bar-meta { display: flex; align-items: baseline; gap: 8px; }
-        .bar-label { font-weight: 600; }
-        .bar-pct {
-            margin-left: auto;
-            color: var(--fc-muted);
-            font-size: .85rem;
-            font-variant-numeric: tabular-nums;
-        }
-        .bar-track {
-            height: 8px;
-            border-radius: 4px;
-            background: var(--fc-surface-2);
-            overflow: hidden;
-        }
-        .bar-fill {
-            display: block;
-            height: 100%;
-            border-radius: 4px;
-            background: var(--fc-bar);
-            transition: width 180ms ease;
-        }
-        .bar-fill.top { background: var(--fc-green); }
-
         .empty-card {
             display: flex;
             flex-direction: column;
@@ -337,45 +281,15 @@ def inject_css() -> None:
 
 
 def build_result_card(results) -> str:
-    results = sorted(results, key=lambda item: float(item[1]), reverse=True)
-    top_label, top_conf = results[0]
+    top_label = results[0][0]
     name = display_name(top_label)
-    pct = max(0.0, min(float(top_conf), 1.0)) * 100
-
-    note = ""
-    if float(top_conf) < CONFIDENCE_THRESHOLD:
-        note = (
-            '<div class="result-note">'
-            "Chưa chắc chắn, thử chụp lại với ánh sáng tốt và nền đơn giản"
-            "</div>"
-        )
-
-    rows = []
-    for index, (label, conf) in enumerate(results):
-        label_name = display_name(label)
-        value = max(0.0, min(float(conf), 1.0)) * 100
-        fill_class = "bar-fill top" if index == 0 else "bar-fill"
-        rows.append(
-            '<div class="bar-row">'
-            '<div class="bar-meta">'
-            f'<span class="bar-label">{html.escape(label_name)}</span>'
-            f'<span class="bar-pct">{value:.1f}%</span>'
-            "</div>"
-            '<div class="bar-track">'
-            f'<span class="{fill_class}" style="width: {value:.2f}%"></span>'
-            "</div>"
-            "</div>"
-        )
 
     return (
         '<div class="result-card">'
         '<div class="result-eyebrow">Kết quả nhận diện</div>'
         '<div class="result-top">'
         f'<div class="result-name">{html.escape(name)}</div>'
-        f'<div class="result-conf">{pct:.1f}%<span>tin cậy</span></div>'
         "</div>"
-        f"{note}"
-        '<div class="bars">' + "".join(rows) + "</div>"
         "</div>"
     )
 
@@ -469,8 +383,8 @@ def render_missing_model() -> None:
 inject_css()
 
 model_dir = default_model_dir()
-use_ensemble = False
-model_ready = (model_dir / "best_model.pt").exists() or has_ensemble(model_dir)
+use_ensemble = has_ensemble(model_dir)
+model_ready = (model_dir / "best_model.pt").exists() or use_ensemble
 
 st.markdown(
     '<div class="app-head">'
@@ -521,9 +435,9 @@ with col_result:
         try:
             with st.spinner("Đang nhận diện..."):
                 predictor = load_predictor(str(model_dir), use_ensemble)
-                results = predictor.predict_from_pil(image, top_k=5)
-        except Exception:
-            render_short_message("Không thể nhận diện ảnh này. Vui lòng thử ảnh khác.")
+                results = predictor.predict_from_pil(image, top_k=1)
+        except Exception as exc:
+            render_short_message(f"Không thể nhận diện ảnh: {exc}")
         else:
             if not results:
                 render_short_message("Không nhận được kết quả từ mô hình.")

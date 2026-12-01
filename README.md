@@ -402,8 +402,9 @@ for img_path in Path("test_images").glob("*.jpg"):
 python -m streamlit run app/streamlit_app.py
 ```
 
-Mở `http://localhost:8501`, chọn tab **Camera** hoặc **Tải ảnh lên**. Sidebar cho phép
-chọn model (`models/`) và chế độ Single/Ensemble; kết quả hiển thị top-3 kèm độ tin cậy.
+Mở `http://localhost:8501`, chọn nguồn **Tải ảnh** hoặc **Camera**. App tự dùng ensemble
+nếu phát hiện `models/folds/fold_*.pt`; kết quả chỉ hiển thị tên loại trái cây được nhận
+diện (không kèm phần trăm tin cậy hay danh sách top-k).
 
 > **Windows:** nếu gặp `streamlit is not recognized`, dùng `python -m streamlit ...`
 > hoặc thêm thư mục `Scripts` của Python vào `PATH`:

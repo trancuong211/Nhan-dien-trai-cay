@@ -17,6 +17,26 @@ from src.data_preprocessing import get_eval_transforms
 from src.model import create_model
 from src.utils import load_model_name, load_preprocess_meta
 
+_CLASSIFIER_WEIGHT_KEY = "classifier.1.1.weight"
+
+
+def _check_class_count(state_dict: dict, num_classes: int, source) -> None:
+    """Kiểm tra số lớp của checkpoint khớp class_names trước khi load.
+
+    Tránh lỗi ``size mismatch`` khó hiểu khi ``class_names.json`` không khớp
+    với model đã train (ví dụ model 5 lớp nhưng file khai 36 lớp).
+    """
+    weight = state_dict.get(_CLASSIFIER_WEIGHT_KEY)
+    if weight is None:
+        return
+    checkpoint_classes = int(weight.shape[0])
+    if checkpoint_classes != num_classes:
+        raise ValueError(
+            f"Checkpoint '{source}' được train cho {checkpoint_classes} lớp "
+            f"nhưng class_names.json đang khai {num_classes} lớp. "
+            "Hãy dùng đúng class_names.json tương ứng hoặc train lại model."
+        )
+
 
 class FruitPredictor:
     """Lớp dự đoán trái cây từ ảnh."""
@@ -40,13 +60,13 @@ class FruitPredictor:
             freeze_base=False,
             model_name=self.model_name,
         )
-        self.model.load_state_dict(
-            torch.load(
-                model_dir / "best_model.pt",
-                map_location=self.device,
-                weights_only=True,
-            )
+        state_dict = torch.load(
+            model_dir / "best_model.pt",
+            map_location=self.device,
+            weights_only=True,
         )
+        _check_class_count(state_dict, len(self.class_names), model_dir / "best_model.pt")
+        self.model.load_state_dict(state_dict)
         self.model = self.model.to(self.device)
         self.model.eval()
 
@@ -124,9 +144,9 @@ class EnsemblePredictor:
                 freeze_base=False,
                 model_name=model_name,
             )
-            model.load_state_dict(
-                torch.load(path, map_location=self.device, weights_only=True)
-            )
+            state_dict = torch.load(path, map_location=self.device, weights_only=True)
+            _check_class_count(state_dict, len(self.class_names), path)
+            model.load_state_dict(state_dict)
             self.models.append(model.to(self.device).eval())
 
         print(

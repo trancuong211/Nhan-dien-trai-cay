@@ -52,8 +52,9 @@ def main():
         kwargs["epochs_phase1"] = args.epochs_phase1
     if args.epochs_phase2 is not None:
         kwargs["epochs_phase2"] = args.epochs_phase2
-    if args.tta:
-        kwargs["use_tta"] = True
+    # fast_retrain luôn tắt TTA trừ khi người dùng bật rõ ràng bằng --tta,
+    # kể cả khi config YAML có evaluation.tta: true.
+    kwargs["use_tta"] = bool(args.tta)
 
     train(**kwargs)
 
