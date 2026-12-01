@@ -20,7 +20,7 @@ from src.train import train
 def main():
     project_root = Path(__file__).parent.parent
 
-    parser = argparse.ArgumentParser(description="Fast retrain MobileNetV3-Large")
+    parser = argparse.ArgumentParser(description="Fast retrain EfficientNet-B0")
     parser.add_argument("--data-dir", default=str(project_root / "data"))
     parser.add_argument("--model-dir", default=str(project_root / "models"))
     parser.add_argument("--config", type=Path, help="File YAML cấu hình training")

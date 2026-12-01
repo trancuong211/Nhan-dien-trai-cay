@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_preprocessing import create_dataloaders
 from src.model import create_model
-from src.utils import load_preprocess_meta
+from src.utils import load_model_name, load_preprocess_meta
 
 
 def evaluate_model(
@@ -65,7 +65,13 @@ def evaluate_model(
             )
 
     # Load model
-    model = create_model(num_classes=num_classes, pretrained=False, freeze_base=False)
+    model_name = load_model_name(model_dir)
+    model = create_model(
+        num_classes=num_classes,
+        pretrained=False,
+        freeze_base=False,
+        model_name=model_name,
+    )
     if model_path is None:
         model_path = str(Path(model_dir) / "best_model.pt")
     model.load_state_dict(torch.load(model_path, map_location=device, weights_only=True))

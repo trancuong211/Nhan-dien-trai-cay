@@ -15,7 +15,7 @@ if __package__ in (None, ""):
 
 from src.data_preprocessing import get_eval_transforms
 from src.model import create_model
-from src.utils import load_preprocess_meta
+from src.utils import load_model_name, load_preprocess_meta
 
 
 class FruitPredictor:
@@ -31,12 +31,14 @@ class FruitPredictor:
 
         # Load metadata tiền xử lý (image size)
         self.image_size = load_preprocess_meta(model_dir)["image_size"]
+        self.model_name = load_model_name(model_dir)
 
         # Load model
         self.model = create_model(
             num_classes=len(self.class_names),
             pretrained=False,
             freeze_base=False,
+            model_name=self.model_name,
         )
         self.model.load_state_dict(
             torch.load(
@@ -101,6 +103,7 @@ class EnsemblePredictor:
 
         self.image_size = load_preprocess_meta(model_dir)["image_size"]
         self.transform = get_eval_transforms(self.image_size)
+        model_name = load_model_name(model_dir)
 
         folds_dir = model_dir / folds_subdir
         fold_paths = sorted(
@@ -119,6 +122,7 @@ class EnsemblePredictor:
                 num_classes=len(self.class_names),
                 pretrained=False,
                 freeze_base=False,
+                model_name=model_name,
             )
             model.load_state_dict(
                 torch.load(path, map_location=self.device, weights_only=True)
